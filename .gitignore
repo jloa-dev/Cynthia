@@ -3,6 +3,13 @@
 firebase-debug.log*
 firestore-debug.log*
 
+# Secrets & Environment
+.env
+.env.local
+.env.*.local
+*.pem
+serviceAccountKey.json
+
 # OS & Temp
 .DS_Store
 Thumbs.db
