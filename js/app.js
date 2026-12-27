@@ -1,1158 +1,1934 @@
-/**
- * Memora - Pro Controller
- * Integra mejoras de Craft, Bear, Supernotes, Capacities, manejo de imágenes y sincronización con Firebase Firestore.
- */
+import { NotesGraph } from './graph.js?v=3.7.0';
+import { firebaseSync, DEFAULT_WORKSPACE_ID } from './firebase.js?v=3.8.0';
+import {
+  createVaultBundle,
+  unlockVaultWithPassphrase,
+  unlockVaultWithRecovery,
+  encryptNoteForStorage,
+  decryptNoteFromStorage
+} from './e2ee.js?v=3.8.0';
+import {
+  createEncryptedShare,
+  listSharesForNote,
+  revokeShareById,
+  buildShareUrl
+} from './collab.js?v=3.8.0';
+import {
+  renderTableView,
+  renderKanbanView,
+  renderCalendarView,
+  renderProgressView,
+  renderTemplatesDialog,
+  renderTasksProgressStrip
+} from './fase1.js?v=3.7.0';
+import {
+  DEFAULT_AUTOMATIONS,
+  evaluateAutomations,
+  buildWeeklySummaryContent
+} from './fase2_logic.js?v=3.7.2';
+import {
+  renderQueriesView,
+  renderAutomationsView,
+  buildEditorialPrintWindow
+} from './fase2_views.js?v=3.7.2';
+import { InfiniteCanvasBoard } from './canvas.js?v=3.7.2';
+import {
+  saveAttachmentRecord,
+  listAllAttachments,
+  listNoteAttachments,
+  deleteAttachmentRecord,
+  searchAttachmentsByQuery,
+  readFileAsDataURL,
+  runOCR,
+  uploadToR2IfConfigured,
+  VoiceDictator,
+  getOcrEndpoint,
+  setOcrEndpoint,
+  getR2Endpoint,
+  setR2Endpoint,
+  getSttEngine,
+  setSttEngine
+} from './attachments.js?v=3.7.2';
+import {
+  NOTE_COLORS,
+  COLOR_LABELS,
+  MAX_NOTE_BYTES,
+  BlockUndoStack,
+  sortNotes,
+  highlightMatchesHtml,
+  buildMarkdownBundle,
+  buildICSExport,
+  applyTemplateVariables,
+  normalizeStatus,
+  normalizePriority,
+  normalizeDueDate,
+  getLocalDateISO,
+  normalizeNoteColor,
+  sanitizeUrl,
+  estimateNoteBytes,
+  getLastSyncKey,
+  computeSyncCursor,
+  getHistoryStorageKey,
+  pushHistorySnapshot,
+  SyncGuard,
+  buildStorageKey,
+  sortNotesByUpdated,
+  mergeNotesLWW,
+  getTodayNoteMeta,
+  normalizeTag,
+  buildNestedTagTree,
+  noteMatchesTag,
+  extractTasksAcrossNotes,
+  toggleTaskAtIndex,
+  findBacklinks,
+  getLocalGraphSubset
+} from './core.js?v=3.7.0';
 
-import { haptics } from './audio.js';
-import { NotesGraph } from './graph.js';
-import { CommandPalette } from './commands.js?v=3.0.0';
-import { firebaseSync, DEFAULT_WORKSPACE_ID } from './firebase.js?v=3.0.0';
-
-const SESSION_HINT_KEY = 'memora_session_hint_uid';
-const LEGACY_SESSION_HINT_KEY = 'memora_session_user_id';
-const STORAGE_KEY = 'memora_data_v1';
-const LEGACY_STORAGE_KEY = 'auranotes_data_v2';
 const THEME_KEY = 'memora_theme';
-const FONT_SIZE_KEY = 'memora_font_size';
+const FONT_KEY = 'memora_font';
+const SIZE_KEY = 'memora_font_size';
+const SIDEBAR_W_KEY = 'memora_sidebar_width';
+const SIDEBAR_COLLAPSED_KEY = 'memora_sidebar_collapsed';
+const INSPECTOR_OPEN_KEY = 'memora_inspector_open';
+const COLLAPSED_TAGS_KEY = 'memora_collapsed_tags';
 
-const OBJECT_TYPES = {
-  idea: {
-    label: 'Idea',
-    icon: '<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M9 18h6M10 22h4M15 2a7 7 0 0 0-7 7c0 2.38 1.19 4.47 3 5.74V17a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-2.26c1.81-1.27 3-3.36 3-5.74a7 7 0 0 0-7-7z"/></svg>',
-    color: '#d97706'
-  },
-  project: {
-    label: 'Proyecto',
-    icon: '<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>',
-    color: '#2563eb'
-  },
-  research: {
-    label: 'Investigación',
-    icon: '<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.5" fill="none"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg>',
-    color: '#059669'
-  },
-  meeting: {
-    label: 'Reunión',
-    icon: '<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>',
-    color: '#7c3aed'
-  },
-  journal: {
-    label: 'Diario',
-    icon: '<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>',
-    color: '#e11d48'
-  }
+const TYPE_LABELS = {
+  idea: 'Idea',
+  project: 'Proyecto',
+  research: 'Doc',
+  meeting: 'Reunión',
+  journal: 'Diario'
 };
 
-const DEFAULT_COVERS = [
-  'linear-gradient(135deg, #1e3a8a 0%, #3b82f6 50%, #93c5fd 100%)',
-  'linear-gradient(135deg, #78350f 0%, #d97706 50%, #fde68a 100%)',
-  'linear-gradient(135deg, #064e3b 0%, #059669 50%, #a7f3d0 100%)',
-  'linear-gradient(135deg, #4c1d95 0%, #7c3aed 50%, #ddd6fe 100%)',
-  'linear-gradient(135deg, #881337 0%, #e11d48 50%, #fecdd3 100%)'
-];
-
-const SEED_NOTES = [
-  {
-    id: 'note_1',
-    title: 'Manifiesto de Diseño & Segundo Cerebro',
-    type: 'idea',
-    color: 'amber',
-    isPinned: true,
-    cover: 'linear-gradient(135deg, #78350f 0%, #d97706 50%, #fde68a 100%)',
-    tags: ['Arquitectura', 'Diseño', 'Productividad'],
-    updatedAt: new Date().toISOString(),
-    content: `# Manifiesto de Diseño Editorial
-
-Un apunte no debe sentirse como una base de datos estéril, sino como un lienzo de pensamiento continuo donde cada idea tiene peso y fluidez.
-
-> [!IDEA]
-> La simplicidad no es la ausencia de funciones, sino la claridad en la ejecución y la jerarquía visual sin fricciones.
-
-### Pilares Fundamentales
-- [x] Tipografía jerárquica con escala proporcional armónica
-- [x] Micro-interacciones hápticas mediante Web Audio API
-- [x] Conexión de conceptos mediante red de nodos interactiva y muro de tarjetas
-- [x] Sincronización en la nube con Firebase Firestore sin fricción de login
-
-Para profundizar en la implementación visual y técnica, consulta [[Arquitectura de Interfaces de Alta Gama]].
-
-Las mejores ideas nacen cuando la herramienta desaparece y solo queda el pensamiento.`
-  },
-  {
-    id: 'note_2',
-    title: 'Arquitectura de Interfaces de Alta Gama',
-    type: 'project',
-    color: 'blue',
-    isPinned: false,
-    cover: 'linear-gradient(135deg, #1e3a8a 0%, #3b82f6 50%, #93c5fd 100%)',
-    tags: ['Arquitectura', 'Frontend'],
-    updatedAt: new Date(Date.now() - 3600000).toISOString(),
-    content: `# Arquitectura Frontend sin AI-Slop
-
-Para construir herramientas que perduren:
-1. Rechazar gradientes genéricos y fuentes estándar sin intención.
-2. Priorizar el rendimiento Above-The-Fold con carga inmediata.
-3. Respetar las curvas de aceleración natural: \`cubic-bezier(0.16, 1, 0.3, 1)\`.
-
-Este estándar complementa los principios del [[Manifiesto de Diseño & Segundo Cerebro]].
-
-### Checklist de Calidad
-- [x] Cero emojis usados como iconos decorativos en la interfaz
-- [x] 100% interactivos con \`cursor: pointer\`
-- [x] Soporte a catálogo de temas (Dark Obsidian, Warm Paper, Solarized, Dracula, Sepia)`
-  },
-  {
-    id: 'note_3',
-    title: 'Bitácora de Investigación de Nuevos Modelos',
-    type: 'research',
-    color: 'emerald',
-    cover: 'linear-gradient(135deg, #064e3b 0%, #059669 50%, #a7f3d0 100%)',
-    tags: ['Investigación', 'Modelos'],
-    updatedAt: new Date(Date.now() - 86400000).toISOString(),
-    content: `# Líneas de Exploración Activas
-
-- **Modularidad por Notecards**: Visualización en cuadrícula que previene la fatiga de lectura.
-- **Tipado de Objetos**: Categorizar las notas según su propósito (Idea, Proyecto, Investigación).
-- **Subida de Imágenes**: Compatibilidad completa para arrastrar y soltar diagramas en el texto.`
-  }
+const COVERS = [
+  'linear-gradient(135deg, #16191e 0%, #373e48 100%)',
+  'linear-gradient(135deg, #1f2733 0%, #4d698c 100%)',
+  'linear-gradient(135deg, #1c2b24 0%, #466e5c 100%)',
+  'linear-gradient(135deg, #2f1e22 0%, #7a4751 100%)',
+  'linear-gradient(135deg, #262130 0%, #665880 100%)'
 ];
 
 export class MemoraApp {
   constructor() {
     this.notes = [];
     this.activeNoteId = null;
-    this.currentView = 'editor';
-    this.activeObjectFilter = 'all';
-    this.graph = null;
-    this.cmdPalette = null;
-    this.contextTargetNoteId = null;
-
-    // Estados para mejoras avanzadas
+    this.currentUser = undefined;
+    this.currentView = 'cards';
+    this.sidebarScope = 'all';
+    this.selectedTag = null;
+    this.searchQuery = '';
+    this.showCompletedTasks = false;
     this.isZenMode = false;
-    this.sidebarFilterQuery = '';
-    this.slashMenuOpen = false;
-    this.slashMenuSelectedIndex = 0;
-    this.wikiMenuOpen = false;
-    this.wikiMenuSelectedIndex = 0;
+    this.inspectorOpen = false;
+    this.captureColor = 'graphite';
+    this.captureMode = 'note';
+    this.colorTargetNoteId = null;
+    this.activeColorAnchorBtn = null;
+    this.contextNoteId = null;
+    this.slashOpen = false;
+    this.slashIndex = 0;
+    this.wikiOpen = false;
+    this.wikiIndex = 0;
+    this.collapsedTags = new Set();
 
-    // Concurrency control, sync sequence tokens & subscriptions
-    this.syncAbortController = null;
-    this.syncRequestId = 0;
-    this.realtimeUnsubscribe = null;
-    this.hasCompletedInitialSync = false;
+    this.syncGuard = new SyncGuard();
+    this.unsubscribeLive = null;
+    this.hasInitialSync = false;
+    this.graph = null;
+    this.miniGraph = null;
+    this.lastStatusText = new Map();
+    this.historyTimer = null;
+    this.sortMode = 'updated';
+    this.graphTagFilter = null;
+    this.undoStack = new BlockUndoStack();
+    this.undoDebounce = null;
+    this.tableState = {
+      activeViewId: 'all',
+      status: 'all',
+      priority: 'all',
+      tag: '',
+      due: 'all',
+      sortCol: 'updatedAt',
+      sortDir: 'desc',
+      savedViews: this.loadSavedViews()
+    };
+    this.kanbanState = { priority: 'all', tag: '' };
+    this.calendarState = {
+      mode: 'month',
+      year: new Date().getFullYear(),
+      month: new Date().getMonth(),
+      timelineStart: getLocalDateISO()
+    };
+    this.progressState = { range: 7 };
+    this.queriesState = { queryText: '', formulaExpr: 'PORCENTAJE(3, 7)' };
+    this.canvasBoard = null;
+    this.attachmentsCache = [];
+    this.ocrMatchMap = new Map();
+    this.automations = this.loadAutomations();
+    this.automationLogs = this.loadAutomationLogs();
+    this.pluginsState = this.loadPluginsState();
+    this.voiceDictator = null;
+    this.voiceTarget = 'editor';
+    this.vaultDek = null;
+    this.vaultMeta = null;
 
     this.init();
   }
 
   async init() {
-    this.loadTheme();
-    this.loadFontSize();
-
-    // Frame-0 Hydration via Session Hint:
-    // If a session hint exists, provisionally set currentUser so getStorageKey scopes
-    // to the authenticated user's cache, rendering user notes immediately without flickering welcome templates.
-    const sessionUid = localStorage.getItem(SESSION_HINT_KEY) || localStorage.getItem(LEGACY_SESSION_HINT_KEY);
-    if (sessionUid) {
-      this.currentUser = { uid: sessionUid };
-    }
-
-    this.loadLocalNotes();
     this.bindDOM();
-    this.initModules();
-    this.renderNoteList();
-
-    if (this.notes.length > 0) {
-      this.selectNote(this.notes[0].id, false);
-    }
-
-    // Inicializar mejoras de interacción Dream Team
-    this.setupTabIndicator();
-    this.setupFloatingToolbar();
-    this.setupContextMenu();
-    this.setupSidebarFilter();
-    this.setupZenMode();
-    this.setupSlashMenu();
-    this.setupWikiLinks();
-    this.setupLiveMarkdownShortcuts();
-
-    // Iniciar conexión y sincronización determinista con Firebase y Supabase
-    await this.initCloudSync();
-  }
-
-  async initCloudSync() {
-    firebaseSync.onStatusChange((status, text) => {
-      this.updateSyncBadge(status, text);
+    this.loadCollapsedTags();
+    this.setupDialogFallbacks();
+    this.renderSwatchGroup(this.dom.captureSwatches, () => this.captureColor, (color) => {
+      this.captureColor = color;
+      this.dom.captureForm.setAttribute('data-color', color);
+      this.syncSwatchGroup(this.dom.captureSwatches, color);
+    });
+    this.renderSwatchGroup(this.dom.inspectorSwatches, () => this.getActiveColor(), (color) => {
+      if (this.activeNoteId) this.setNoteColor(this.activeNoteId, color);
+    });
+    this.renderSwatchGroup(this.dom.popoverSwatches, () => {
+      const n = this.notes.find(x => x.id === this.colorTargetNoteId);
+      return normalizeNoteColor(n?.color);
+    }, (color) => {
+      if (this.colorTargetNoteId) this.setNoteColor(this.colorTargetNoteId, color);
+      this.hidePopover(this.dom.colorPopover);
     });
 
-    // 1. Espera determinista a que Firebase Auth resuelva la sesión desde IndexedDB
-    // NUNCA disparar cargas de invitado (default_workspace) mientras se restaura la sesión existente
-    const initialUser = await firebaseSync.waitForAuthReady();
-    await this.handleAuthState(initialUser);
+    this.loadPreferences();
+    this.restoreSidebar();
+    this.restoreInspector();
 
-    // 2. Escuchar cambios de estado posteriores (inicio de sesión / cierre de sesión)
-    firebaseSync.onAuthStateChange(async (user) => {
-      const currentUid = this.currentUser?.uid || null;
-      const newUid = user?.uid || null;
-      if (this.hasCompletedInitialSync && currentUid === newUid) {
-        return;
+    this.graph = new NotesGraph(this.dom.graphCanvas, (id) => {
+      this.openNoteInEditor(id);
+    });
+    this.miniGraph = new NotesGraph(this.dom.miniGraphCanvas, (id) => {
+      this.openNoteInEditor(id);
+    }, { mini: true });
+
+    this.setupSelectionBar();
+    this.setupContextMenu();
+    this.setupSlashMenu();
+    this.setupWikiMenu();
+    this.setupMarkdownShortcuts();
+    this.syncViewUI();
+
+    this.setAuthLoading(true);
+    this.setWorkspaceLoading(true);
+    await this.initAuthAndSync();
+  }
+
+  loadCollapsedTags() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COLLAPSED_TAGS_KEY) || '[]');
+      if (Array.isArray(raw)) this.collapsedTags = new Set(raw);
+    } catch (e) {}
+  }
+
+  saveCollapsedTags() {
+    try {
+      localStorage.setItem(COLLAPSED_TAGS_KEY, JSON.stringify(Array.from(this.collapsedTags)));
+    } catch (e) {}
+  }
+
+  getActiveColor() {
+    const n = this.notes.find(x => x.id === this.activeNoteId);
+    return normalizeNoteColor(n?.color);
+  }
+
+  renderSwatchGroup(container, getCurrent, onPick) {
+    if (!container) return;
+    container.innerHTML = '';
+    NOTE_COLORS.forEach(color => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swatch-dot';
+      btn.setAttribute('data-swatch', color);
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-label', COLOR_LABELS[color] || color);
+      btn.setAttribute('title', COLOR_LABELS[color] || color);
+      btn.setAttribute('aria-checked', String(getCurrent() === color));
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onPick(color);
+      });
+      container.appendChild(btn);
+    });
+  }
+
+  syncSwatchGroup(container, selected) {
+    if (!container) return;
+    const norm = normalizeNoteColor(selected);
+    container.querySelectorAll('.swatch-dot').forEach(btn => {
+      btn.setAttribute('aria-checked', String(btn.getAttribute('data-swatch') === norm));
+    });
+  }
+
+  announce(el, text) {
+    if (!el) return;
+    setTimeout(() => {
+      const prev = this.lastStatusText.get(el) || '';
+      const next = text === prev ? `${text}\u00A0` : text;
+      this.lastStatusText.set(el, text);
+      el.textContent = next;
+    }, 80);
+  }
+
+  setAuthLoading(loading) {
+    const slot = this.dom.authSlot;
+    if (!slot) return;
+    slot.setAttribute('aria-busy', loading ? 'true' : 'false');
+    slot.toggleAttribute('inert', loading);
+    slot.setAttribute('aria-hidden', loading ? 'true' : 'false');
+    this.dom.authSkeleton.hidden = !loading;
+    if (loading) {
+      this.dom.btnGoogleSignIn.hidden = true;
+      this.dom.authUserRow.hidden = true;
+      this.dom.settingsLoggedOut.hidden = true;
+      this.dom.settingsLoggedIn.hidden = true;
+      this.announce(this.dom.authLoadingStatus, 'Verificando sesión');
+    } else {
+      this.dom.authLoadingStatus.textContent = '';
+    }
+  }
+
+  setWorkspaceLoading(loading) {
+    if (this.dom.notesList) {
+      this.dom.notesList.setAttribute('aria-busy', loading ? 'true' : 'false');
+      this.dom.notesList.toggleAttribute('inert', loading);
+      this.dom.notesList.setAttribute('aria-hidden', loading ? 'true' : 'false');
+      if (loading) {
+        this.dom.notesList.innerHTML = '<div class="note-row-skel"></div><div class="note-row-skel"></div><div class="note-row-skel"></div>';
       }
-      await this.handleAuthState(user);
+    }
+    this.dom.cardsSkeleton.hidden = !loading;
+    this.dom.cardsSkeleton.setAttribute('aria-busy', loading ? 'true' : 'false');
+    this.dom.editorSkeleton.hidden = !loading;
+    this.dom.editorSkeleton.setAttribute('aria-busy', loading ? 'true' : 'false');
+
+    if (loading) {
+      this.dom.pinnedGroup.hidden = true;
+      this.dom.regularGroup.hidden = true;
+      this.dom.cardsEmpty.hidden = true;
+      this.dom.docContainer.hidden = true;
+      this.dom.emptyStage.hidden = true;
+      this.announce(this.dom.notesLoadingStatus, 'Cargando notas');
+      this.announce(this.dom.editorLoadingStatus, 'Cargando editor');
+    } else {
+      this.dom.notesLoadingStatus.textContent = '';
+      this.dom.editorLoadingStatus.textContent = '';
+    }
+  }
+
+  async initAuthAndSync() {
+    firebaseSync.onStatusChange((status, text) => {
+      this.dom.syncLabel.setAttribute('data-state', status || 'synced');
+      this.dom.syncLabel.textContent = text || 'Guardado';
+    });
+
+    const user = await firebaseSync.waitForAuthReady();
+    await this.handleAuthState(user);
+
+    firebaseSync.onAuthStateChange(async (nextUser) => {
+      const curUid = this.currentUser?.uid || null;
+      const nextUid = nextUser?.uid || null;
+      if (this.hasInitialSync && curUid === nextUid) return;
+      await this.handleAuthState(nextUser);
     });
   }
 
   async handleAuthState(user) {
     this.currentUser = user || null;
-    if (user && user.uid) {
-      localStorage.setItem(SESSION_HINT_KEY, user.uid);
-      localStorage.setItem(LEGACY_SESSION_HINT_KEY, user.uid);
-    } else {
-      localStorage.removeItem(SESSION_HINT_KEY);
-      localStorage.removeItem(LEGACY_SESSION_HINT_KEY);
-    }
-    this.updateAuthUI(user);
-    await this.syncUserData(user);
+    this.notes = [];
+    this.activeNoteId = null;
+    this.selectedTag = null;
+
+    this.setWorkspaceLoading(true);
+    this.updateAuthUI(this.currentUser);
+    this.setAuthLoading(false);
+
+    await this.syncWorkspace(this.currentUser);
   }
 
   updateAuthUI(user) {
-    const isLogged = !!user;
+    const logged = !!user;
+    this.dom.btnGoogleSignIn.hidden = logged;
+    this.dom.authUserRow.hidden = !logged;
+    this.dom.settingsLoggedOut.hidden = logged;
+    this.dom.settingsLoggedIn.hidden = !logged;
 
-    // Sidebar auth widget
-    if (this.dom.authLoggedOut) this.dom.authLoggedOut.style.display = isLogged ? 'none' : 'block';
-    if (this.dom.authLoggedIn) this.dom.authLoggedIn.style.display = isLogged ? 'block' : 'none';
+    if (!user) return;
+    const name = user.displayName || user.email?.split('@')[0] || 'Usuario';
+    const email = user.email || '';
+    const initial = (name[0] || 'U').toUpperCase();
 
-    // Settings modal auth widget
-    if (this.dom.settingsAuthLoggedOut) this.dom.settingsAuthLoggedOut.style.display = isLogged ? 'none' : 'block';
-    if (this.dom.settingsAuthLoggedIn) this.dom.settingsAuthLoggedIn.style.display = isLogged ? 'block' : 'none';
+    this.dom.userDisplayName.textContent = name;
+    this.dom.settingsUserName.textContent = name;
+    this.dom.settingsUserEmail.textContent = email;
 
-    if (user) {
-      const displayName = user.displayName || user.email?.split('@')[0] || 'Usuario';
-      const email = user.email || '';
-      const initial = (displayName || email || 'U')[0].toUpperCase();
-
-      if (this.dom.userDisplayName) this.dom.userDisplayName.textContent = displayName;
-      if (this.dom.userEmail) this.dom.userEmail.textContent = email;
-      if (this.dom.settingsDisplayName) this.dom.settingsDisplayName.textContent = displayName;
-      if (this.dom.settingsEmail) this.dom.settingsEmail.textContent = email;
-      if (this.dom.settingsUid) this.dom.settingsUid.textContent = user.uid;
-
-      if (user.photoURL) {
-        if (this.dom.userAvatarImg) {
-          this.dom.userAvatarImg.src = user.photoURL;
-          this.dom.userAvatarImg.style.display = 'block';
-        }
-        if (this.dom.userAvatarFallback) this.dom.userAvatarFallback.style.display = 'none';
-
-        if (this.dom.settingsAvatarImg) {
-          this.dom.settingsAvatarImg.src = user.photoURL;
-          this.dom.settingsAvatarImg.style.display = 'block';
-        }
-        if (this.dom.settingsAvatarFallback) this.dom.settingsAvatarFallback.style.display = 'none';
-      } else {
-        if (this.dom.userAvatarImg) this.dom.userAvatarImg.style.display = 'none';
-        if (this.dom.userAvatarFallback) {
-          this.dom.userAvatarFallback.textContent = initial;
-          this.dom.userAvatarFallback.style.display = 'flex';
-        }
-
-        if (this.dom.settingsAvatarImg) this.dom.settingsAvatarImg.style.display = 'none';
-        if (this.dom.settingsAvatarFallback) {
-          this.dom.settingsAvatarFallback.textContent = initial;
-          this.dom.settingsAvatarFallback.style.display = 'flex';
-        }
-      }
+    if (user.photoURL) {
+      this.dom.userAvatarImg.src = user.photoURL;
+      this.dom.userAvatarImg.hidden = false;
+      this.dom.userAvatarFallback.hidden = true;
+    } else {
+      this.dom.userAvatarImg.hidden = true;
+      this.dom.userAvatarFallback.textContent = initial;
+      this.dom.userAvatarFallback.hidden = false;
     }
   }
 
-  createStarterUserNotes(user) {
-    const name = user?.displayName ? user.displayName.split(' ')[0] : 'Usuario';
-    return [
-      {
-        id: 'note_' + Date.now(),
-        title: `Mi Espacio de Notas`,
-        type: 'idea',
-        color: 'amber',
-        isPinned: true,
-        cover: 'linear-gradient(135deg, #1e3a8a 0%, #3b82f6 50%, #93c5fd 100%)',
-        tags: ['Personal', 'Primer Apunte'],
-        updatedAt: new Date().toISOString(),
-        content: `# Bienvenido a tu Espacio Personal
-
-Hola ${name}, este es tu cuaderno exclusivo en la nube. Todas las notas y proyectos que crees aquí están vinculados únicamente a tu cuenta de Google (${user?.email || ''}) y se sincronizan en tiempo real mediante Firebase Firestore.
-
-### Características de tu cuenta
-- [x] **Aislamiento total**: Las notas de este espacio son tuyas y privadas.
-- [x] **Sincronización en la nube**: Cualquier cambio se guarda al instante en tu Firestore.
-- [x] **Organización**: Usa tipos de apuntes (Idea, Proyecto, Docs, etc.) y fija notas clave arriba.
-
-Escribe libremente aquí tu primer apunte o pensamiento.`
-      }
-    ];
+  getWorkspaceId() {
+    return this.currentUser?.uid || DEFAULT_WORKSPACE_ID;
   }
 
-  getActiveWorkspaceId() {
-    if (this.currentUser && this.currentUser.uid) {
-      return this.currentUser.uid;
-    }
-    return DEFAULT_WORKSPACE_ID;
-  }
-
-  async syncUserData(user) {
-    // 1. Abort any in-flight sync operation
-    if (this.syncAbortController) {
-      this.syncAbortController.abort();
-    }
-    this.syncAbortController = new AbortController();
-    const signal = this.syncAbortController.signal;
-
-    // 2. Monotonic sequence token / Request ID
-    this.syncRequestId = (this.syncRequestId || 0) + 1;
-    const currentReqId = this.syncRequestId;
-
-    const targetWorkspace = user?.uid || DEFAULT_WORKSPACE_ID;
-
-    // 3. Cargar notas desde Supabase con workspaceId explícito y AbortSignal
-    const remoteNotes = await firebaseSync.loadNotes(targetWorkspace, signal);
-
-    // Stale Response Discard Verification:
-    // If another sync started or user changed or signal was aborted, discard immediately!
-    if (this.syncRequestId !== currentReqId || signal.aborted) {
-      console.log(`[Sync] Stale sync response discarded (reqId: ${currentReqId}, current: ${this.syncRequestId})`);
-      return;
-    }
-    const expectedUid = user?.uid || null;
-    const currentUid = this.currentUser?.uid || null;
-    if (expectedUid !== currentUid) {
-      console.log(`[Sync] User mismatch discarded (expected ${expectedUid}, current ${currentUid})`);
-      return;
-    }
-
-    // 4. Cache Guardrails & Template Upload Protection:
-    // If remoteNotes is null (network failure) or aborted, do NOT create starter notes or call uploadNotesBatch!
-    if (remoteNotes === null || remoteNotes?.aborted) {
-      console.warn('[Sync] Remote load failed or aborted. Preserving existing local state without overwriting.');
-      return;
-    }
-
-    if (Array.isArray(remoteNotes)) {
-      if (remoteNotes.length > 0) {
-        remoteNotes.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
-        this.notes = remoteNotes;
-      } else {
-        // Only if remote collection is legitimately empty (length === 0):
-        const localKey = this.getStorageKey(targetWorkspace);
-        const localSaved = localStorage.getItem(localKey);
-        let foundLocal = false;
-        if (localSaved) {
-          try {
-            const parsed = JSON.parse(localSaved);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              this.notes = parsed;
-              foundLocal = true;
-            }
-          } catch (e) {}
-        }
-        if (!foundLocal) {
-          this.notes = user ? this.createStarterUserNotes(user) : SEED_NOTES;
-        }
-        // Upload starter notes strictly to targetWorkspace
-        await firebaseSync.uploadNotesBatch(this.notes, targetWorkspace, signal);
-
-        // Verification after upload
-        if (this.syncRequestId !== currentReqId || signal.aborted) {
-          return;
-        }
-      }
-    }
-
-    this.saveLocalNotes(targetWorkspace);
-    this.renderNoteList();
-    const activeNotes = this.getActiveNotes();
-    if (activeNotes.length > 0) {
-      const keepCurrent = activeNotes.find(n => n.id === this.activeNoteId);
-      this.selectNote(keepCurrent ? keepCurrent.id : activeNotes[0].id, false);
-    }
-    if (this.currentView === 'broadsheet') this.renderBroadsheet();
-    if (this.currentView === 'graph' && this.graph) this.graph.setData(this.getActiveNotes());
-    this.hasCompletedInitialSync = true;
-
-    // 5. Escuchar cambios en vivo desde Supabase estrictamente para targetWorkspace
-    if (this.realtimeUnsubscribe) {
-      this.realtimeUnsubscribe();
-      this.realtimeUnsubscribe = null;
-    }
-    this.realtimeUnsubscribe = firebaseSync.listenLiveUpdates(targetWorkspace, (updatedNotes) => {
-      // Discard live updates if sync sequence or workspace drifted
-      if (this.syncRequestId !== currentReqId) return;
-      const activeWs = this.currentUser?.uid || DEFAULT_WORKSPACE_ID;
-      if (activeWs !== targetWorkspace) return;
-
-      if (Array.isArray(updatedNotes) && updatedNotes.length > 0) {
-        const isTyping =
-          document.activeElement === this.dom.titleInput ||
-          document.activeElement === this.dom.editorBody ||
-          (this.dom.editorBody && this.dom.editorBody.contains(document.activeElement));
-
-        updatedNotes.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
-
-        if (isTyping && this.activeNoteId) {
-          const currentLocal = this.notes.find(n => n.id === this.activeNoteId);
-          if (currentLocal) {
-            const idx = updatedNotes.findIndex(n => n.id === this.activeNoteId);
-            if (idx > -1) {
-              updatedNotes[idx] = currentLocal;
-            } else {
-              updatedNotes.unshift(currentLocal);
-            }
-          }
-        }
-
-        this.notes = updatedNotes;
-        this.saveLocalNotes(targetWorkspace);
-        this.renderNoteList();
-        if (!isTyping && this.activeNoteId) {
-          const active = this.notes.find(n => n.id === this.activeNoteId && !n.isDeleted);
-          if (active) {
-            this.selectNote(active.id, false);
-          }
-        }
-        if (this.currentView === 'broadsheet') this.renderBroadsheet();
-        if (this.currentView === 'graph' && this.graph) this.graph.setData(this.getActiveNotes());
-      }
-    });
-  }
-
-  async handleGoogleLogin() {
+  readLocalCache(ws) {
     try {
-      this.showToast('Iniciando sesión con Google...');
-      const user = await firebaseSync.signInWithGoogle();
-      if (user && user.uid) {
-        localStorage.setItem(SESSION_HINT_KEY, user.uid);
-        localStorage.setItem(LEGACY_SESSION_HINT_KEY, user.uid);
-      }
-      this.showToast(`¡Sesión iniciada como ${user.displayName || 'Usuario'}!`);
-    } catch (err) {
-      console.warn('Google sign-in error:', err);
-      if (err.code === 'auth/popup-closed-by-user') {
-        this.showToast('Inicio de sesión cancelado.');
-      } else if (err.code === 'auth/unauthorized-domain') {
-        this.showToast('Dominio no autorizado en Firebase Console.');
-      } else {
-        this.showToast('Error al conectar con Google.');
-      }
-    }
-  }
-
-  async handleSignOut() {
-    try {
-      localStorage.removeItem(SESSION_HINT_KEY);
-      localStorage.removeItem(LEGACY_SESSION_HINT_KEY);
-      if (this.syncAbortController) {
-        this.syncAbortController.abort();
-      }
-      if (this.realtimeUnsubscribe) {
-        this.realtimeUnsubscribe();
-        this.realtimeUnsubscribe = null;
-      }
-      await firebaseSync.signOutUser();
-      this.currentUser = null;
-      this.updateAuthUI(null);
-      this.loadLocalNotes(DEFAULT_WORKSPACE_ID);
-      this.renderNoteList();
-      if (this.notes.length > 0) {
-        this.selectNote(this.notes[0].id, false);
-      }
-      await this.syncUserData(null);
-      this.showToast('Has cerrado sesión en Google.');
-    } catch (err) {
-      console.warn('Signout error:', err);
-    }
-  }
-
-  async handleForceSyncCloud() {
-    this.showToast('Sincronizando notas con la base de datos en la nube...');
-    const ws = this.getActiveWorkspaceId();
-    await firebaseSync.flushPendingSaves();
-    await firebaseSync.uploadNotesBatch(this.notes, ws);
-    this.showToast('Base de datos sincronizada permanentemente.');
-  }
-
-  updateSyncBadge(status, text) {
-    const dot = document.querySelector('#syncPill .status-dot');
-    const label = document.querySelector('#syncPill span');
-    if (dot && label) {
-      dot.className = 'status-dot';
-      if (status === 'syncing') dot.classList.add('syncing');
-      if (status === 'offline') dot.classList.add('offline');
-      label.textContent = text || 'Guardado';
-    }
-  }
-
-  loadTheme() {
-    const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
-    document.documentElement.setAttribute('data-theme', savedTheme);
-  }
-
-  setTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem(THEME_KEY, theme);
-    document.querySelectorAll('.theme-chip-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-theme') === theme);
-    });
-    this.showToast(`Tema activado: ${theme}`);
-    if (this.currentView === 'graph' && this.graph) this.graph.render();
-  }
-
-  loadFontSize() {
-    const size = localStorage.getItem(FONT_SIZE_KEY) || 'normal';
-    this.setFontSize(size, false);
-  }
-
-  setFontSize(size, notify = true) {
-    let px = '1.06rem';
-    if (size === 'small') px = '0.96rem';
-    if (size === 'large') px = '1.2rem';
-
-    document.documentElement.style.setProperty('--editor-font-size', px);
-    localStorage.setItem(FONT_SIZE_KEY, size);
-
-    document.querySelectorAll('.typo-size-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-size') === size);
-    });
-
-    if (notify) this.showToast(`Tamaño de fuente: ${size}`);
-  }
-
-  getStorageKey(workspaceId = null) {
-    const ws = workspaceId || (this.currentUser && this.currentUser.uid);
-    if (ws && ws !== DEFAULT_WORKSPACE_ID) {
-      return `memora_user_${ws}_notes`;
-    }
-    return 'memora_guest_notes';
-  }
-
-  loadLocalNotes(workspaceId = null) {
-    try {
-      const key = this.getStorageKey(workspaceId);
-      const data = localStorage.getItem(key);
-      if (data) {
-        this.notes = JSON.parse(data);
-      } else {
-        if (this.currentUser && this.currentUser.uid) {
-          this.notes = this.createStarterUserNotes(this.currentUser);
-        } else {
-          this.notes = SEED_NOTES;
-        }
-      }
+      const raw = localStorage.getItem(buildStorageKey(ws));
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? sortNotesByUpdated(parsed.map(n => ({ ...n, color: normalizeNoteColor(n.color), isArchived: !!n.isArchived })))
+        : [];
     } catch (e) {
-      this.notes = (this.currentUser && this.currentUser.uid) ? this.createStarterUserNotes(this.currentUser) : SEED_NOTES;
+      return [];
     }
-    this.notes.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
   }
 
-  saveLocalNotes(workspaceId = null) {
+  saveLocalCache(ws = null) {
+    if (this.vaultDek) {
+      this.saveLocalCacheEncrypted();
+      return;
+    }
     try {
-      const key = this.getStorageKey(workspaceId);
-      localStorage.setItem(key, JSON.stringify(this.notes));
+      localStorage.setItem(buildStorageKey(ws || this.getWorkspaceId()), JSON.stringify(this.notes));
     } catch (e) {}
   }
 
-  bindDOM() {
-    this.dom = {
-      notesList: document.getElementById('notesList'),
-      noteCountBadge: document.getElementById('noteCountBadge'),
-      titleInput: document.getElementById('editorTitle'),
-      bodyTextarea: document.getElementById('editorBody'),
-      editorBody: document.getElementById('editorBody'),
-      renderedPreview: document.getElementById('renderedPreview'),
-      tagsContainer: document.getElementById('tagsContainer'),
-      dateDisplay: document.getElementById('editorDate'),
-      wordCountPill: document.getElementById('wordCountPill'),
-      readTimePill: document.getElementById('readTimePill'),
-      syncPill: document.getElementById('syncPill'),
-      btnNewNote: document.getElementById('btnNewNote'),
-      btnSearchTrigger: document.getElementById('searchTrigger'),
-      btnOpenSettings: document.getElementById('btnOpenSettings'),
-      settingsModal: document.getElementById('settingsModal'),
-      btnCloseSettings: document.getElementById('btnCloseSettings'),
-      tabEditor: document.getElementById('tabEditor'),
-      tabPreview: document.getElementById('tabPreview'),
-      tabBroadsheet: document.getElementById('tabBroadsheet'),
-      tabGraph: document.getElementById('tabGraph'),
-      broadsheetContainer: document.getElementById('broadsheetContainer'),
-      broadsheetGrid: document.getElementById('broadsheetGrid'),
-      graphContainer: document.getElementById('graphContainer'),
-      graphCanvas: document.getElementById('graphCanvas'),
-      sidebar: document.getElementById('sidebar'),
-      btnToggleSidebar: document.getElementById('btnToggleSidebar'),
-      slideDrawer: document.getElementById('slideDrawer'),
-      drawerBackdrop: document.getElementById('drawerBackdrop'),
-      btnCloseDrawer: document.getElementById('btnCloseDrawer'),
-      btnOpenDrawer: document.getElementById('btnOpenDrawer'),
-      toastContainer: document.getElementById('toastContainer'),
-      coverContainer: document.getElementById('coverBannerContainer'),
-      btnToggleCover: document.getElementById('btnToggleCover'),
-      btnChangeCover: document.getElementById('btnChangeCover'),
-      btnRemoveCover: document.getElementById('btnRemoveCover'),
-      objTypePicker: document.getElementById('objTypePicker'),
-      colorPickerGroup: document.getElementById('colorPickerGroup'),
-      fileInputImage: document.getElementById('fileInputImage'),
-      sidebarResizer: document.getElementById('sidebarResizer'),
-      filterTabsContainer: document.querySelector('.object-filter-tabs'),
-      sidebarQuickFilter: document.getElementById('sidebarQuickFilter'),
-      btnClearFilter: document.getElementById('btnClearFilter'),
-      btnToggleZen: document.getElementById('btnToggleZen'),
-      btnExitZen: document.getElementById('btnExitZen'),
-      slashMenu: document.getElementById('slashMenu'),
-      slashMenuItems: document.getElementById('slashMenuItems'),
-      wikiLinkMenu: document.getElementById('wikiLinkMenu'),
-      wikiMenuList: document.getElementById('wikiMenuList'),
-      ctxPin: document.getElementById('ctxPin'),
-      ctxPinLabel: document.getElementById('ctxPinLabel'),
-      btnGoogleSignIn: document.getElementById('btnGoogleSignIn'),
-      btnSignOut: document.getElementById('btnSignOut'),
-      authLoggedOut: document.getElementById('authLoggedOut'),
-      authLoggedIn: document.getElementById('authLoggedIn'),
-      userAvatarImg: document.getElementById('userAvatarImg'),
-      userAvatarFallback: document.getElementById('userAvatarFallback'),
-      userDisplayName: document.getElementById('userDisplayName'),
-      userEmail: document.getElementById('userEmail'),
-      btnSettingsGoogleSignIn: document.getElementById('btnSettingsGoogleSignIn'),
-      btnSettingsSignOut: document.getElementById('btnSettingsSignOut'),
-      btnForceSyncCloud: document.getElementById('btnForceSyncCloud'),
-      settingsAuthLoggedOut: document.getElementById('settingsAuthLoggedOut'),
-      settingsAuthLoggedIn: document.getElementById('settingsAuthLoggedIn'),
-      settingsAvatarImg: document.getElementById('settingsAvatarImg'),
-      settingsAvatarFallback: document.getElementById('settingsAvatarFallback'),
-      settingsDisplayName: document.getElementById('settingsDisplayName'),
-      settingsEmail: document.getElementById('settingsEmail'),
-      settingsUid: document.getElementById('settingsUid'),
-      btnOpenTrash: document.getElementById('btnOpenTrash'),
-      btnCloseTrash: document.getElementById('btnCloseTrash'),
-      btnEmptyTrash: document.getElementById('btnEmptyTrash'),
-      trashModal: document.getElementById('trashModal'),
-      trashList: document.getElementById('trashList'),
-      trashEmptyState: document.getElementById('trashEmptyState'),
-      trashBadgeCount: document.getElementById('trashBadgeCount')
-    };
+  async syncWorkspace(user) {
+    const ws = user?.uid || DEFAULT_WORKSPACE_ID;
+    const ctx = this.syncGuard.begin(ws);
 
-    // Configuración de titleInput (ContentEditable H1)
-    if (this.dom.titleInput) {
-      Object.defineProperty(this.dom.titleInput, 'value', {
-        get() {
-          return this.innerText ? this.innerText.replace(/\r?\n/g, ' ').trim() : '';
-        },
-        set(val) {
-          this.innerHTML = val || '';
-        },
-        configurable: true
-      });
-
-      this.dom.titleInput.select = function() {
-        const range = document.createRange();
-        range.selectNodeContents(this);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      };
-
-      this.dom.titleInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          this.dom.editorBody.focus();
-        }
-      });
-
-      this.dom.titleInput.addEventListener('focus', () => {
-        this.lastFocusedElement = this.dom.titleInput;
-      });
-      this.dom.editorBody?.addEventListener('focus', () => {
-        this.lastFocusedElement = this.dom.editorBody;
-      });
+    if (this.unsubscribeLive) {
+      this.unsubscribeLive();
+      this.unsubscribeLive = null;
     }
 
-    // Eventos de edición
-    this.dom.titleInput.addEventListener('input', () => this.onNoteChanged());
-    this.dom.editorBody.addEventListener('input', () => {
-      this.onNoteChanged();
-      this.updateTelemetry();
-    });
-
-    // Clic en enlaces web para abrirlos directamente en una nueva pestaña
-    this.dom.editorBody.addEventListener('click', (e) => {
-      const link = e.target.closest('a.editor-link, a[href^="http"]');
-      if (link && link.href) {
-        e.preventDefault();
-        e.stopPropagation();
-        window.open(link.href, '_blank', 'noopener,noreferrer');
-      }
-    });
-
-    this.dom.renderedPreview?.addEventListener('click', (e) => {
-      const link = e.target.closest('a.editor-link, a[href^="http"]');
-      if (link && link.href) {
-        e.preventDefault();
-        e.stopPropagation();
-        window.open(link.href, '_blank', 'noopener,noreferrer');
-      }
-    });
-
-    // Soporte para pegar imágenes directamente (Ctrl+V)
-    this.dom.editorBody.addEventListener('paste', (e) => this.handlePasteImage(e));
-
-    // Arrastrar y soltar imágenes
-    this.setupDragAndDrop();
-
-    // Botones de acción principales
-    this.dom.btnNewNote.addEventListener('click', () => {
-      haptics.playTap();
-      this.createNewNote();
-    });
-
-    this.dom.btnSearchTrigger.addEventListener('click', () => {
-      haptics.playTap();
-      this.cmdPalette.open();
-    });
-
-    // Settings Modal
-    this.dom.btnOpenSettings?.addEventListener('click', () => {
-      haptics.playTap();
-      this.dom.settingsModal.classList.add('open');
-    });
-
-    this.dom.btnCloseSettings?.addEventListener('click', () => {
-      haptics.playTap();
-      this.dom.settingsModal.classList.remove('open');
-    });
-
-    this.dom.settingsModal?.addEventListener('click', (e) => {
-      if (e.target === this.dom.settingsModal) {
-        this.dom.settingsModal.classList.remove('open');
-      }
-    });
-
-    // Google Auth & Cloud Sync Actions
-    this.dom.btnGoogleSignIn?.addEventListener('click', () => {
-      haptics.playTap();
-      this.handleGoogleLogin();
-    });
-
-    this.dom.btnSettingsGoogleSignIn?.addEventListener('click', () => {
-      haptics.playTap();
-      this.handleGoogleLogin();
-    });
-
-    this.dom.btnSignOut?.addEventListener('click', () => {
-      haptics.playTap();
-      this.handleSignOut();
-    });
-
-    this.dom.btnSettingsSignOut?.addEventListener('click', () => {
-      haptics.playTap();
-      this.handleSignOut();
-    });
-
-    this.dom.btnForceSyncCloud?.addEventListener('click', () => {
-      haptics.playTap();
-      this.handleForceSyncCloud();
-    });
-
-    // Trash Modal Actions
-    this.dom.btnOpenTrash?.addEventListener('click', () => {
-      haptics.playTap();
-      this.openTrashModal();
-    });
-
-    this.dom.btnCloseTrash?.addEventListener('click', () => {
-      haptics.playTap();
-      this.closeTrashModal();
-    });
-
-    this.dom.btnEmptyTrash?.addEventListener('click', () => {
-      haptics.playTap();
-      this.emptyTrash();
-    });
-
-    this.dom.trashModal?.addEventListener('click', (e) => {
-      if (e.target === this.dom.trashModal) {
-        this.closeTrashModal();
-      }
-    });
-
-    // Theme chips
-    document.querySelectorAll('.theme-chip-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        haptics.playTap();
-        const theme = btn.getAttribute('data-theme');
-        this.setTheme(theme);
-      });
-    });
-
-    // Typography size buttons
-    document.querySelectorAll('.typo-size-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        haptics.playTap();
-        const size = btn.getAttribute('data-size');
-        this.setFontSize(size);
-      });
-    });
-
-    // Filtros de Objetos (Capacities style)
-    document.querySelectorAll('.obj-filter-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        haptics.playTap();
-        document.querySelectorAll('.obj-filter-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.activeObjectFilter = btn.getAttribute('data-filter');
-        this.renderNoteList();
-        if (this.currentView === 'broadsheet') this.renderBroadsheet();
-      });
-    });
-
-    // Selector de Tipo de Objeto en la nota activa
-    this.dom.objTypePicker?.addEventListener('click', () => {
-      haptics.playTap();
-      this.cycleObjectType();
-    });
-
-    // Paleta cromática para texto y acentos
-    const COLOR_HEX_MAP = {
-      amber: '#f59e0b',
-      blue: '#3b82f6',
-      emerald: '#10b981',
-      purple: '#a855f7',
-      rose: '#f43f5e',
-      slate: '#94a3b8'
-    };
-
-    // Color picker de tarjeta y texto seleccionado (Título y Cuerpo)
-    this.dom.colorPickerGroup?.querySelectorAll('.color-dot-btn').forEach(btn => {
-      btn.addEventListener('mousedown', (e) => {
-        // Crucial para no perder la selección activa en el título o en el editor
-        e.preventDefault();
-      });
-
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const color = btn.getAttribute('data-color');
-        const hex = COLOR_HEX_MAP[color] || color;
-
-        // 1. Si hay texto seleccionado en el título o en el editor, pintarlo
-        const sel = window.getSelection();
-        let appliedToSelection = false;
-
-        if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-          const range = sel.getRangeAt(0);
-          const container = range.commonAncestorContainer;
-          const inTitle = this.dom.titleInput && (this.dom.titleInput === container || this.dom.titleInput.contains(container));
-          const inBody = this.dom.editorBody && (this.dom.editorBody === container || this.dom.editorBody.contains(container));
-
-          if (inTitle || inBody) {
-            document.execCommand('styleWithCSS', false, true);
-            document.execCommand('foreColor', false, hex);
-            appliedToSelection = true;
-            this.onNoteChanged();
-            this.updateTelemetry();
-            haptics.playTap();
-          }
-        }
-
-        // 2. Si el foco está en el título sin selección parcial, aplicar color al título entero
-        if (!appliedToSelection && (document.activeElement === this.dom.titleInput || this.lastFocusedElement === this.dom.titleInput)) {
-          this.dom.titleInput.style.color = hex;
-          const note = this.notes.find(n => n.id === this.activeNoteId);
-          if (note) {
-            note.titleColor = hex;
-            this.onNoteChanged();
-          }
-          haptics.playTap();
-        }
-
-        // 3. Aplicar color temático del apunte (Supernotes card color)
-        this.setNoteColor(color);
-      });
-    });
-
-    // Portadas
-    this.dom.btnToggleCover?.addEventListener('click', () => this.toggleCover());
-    this.dom.btnChangeCover?.addEventListener('click', () => this.changeCoverPrompt());
-    this.dom.btnRemoveCover?.addEventListener('click', () => this.removeCover());
-
-    // Fijar / Desfijar apunte activo
-    document.getElementById('btnTogglePin')?.addEventListener('click', () => {
-      if (this.activeNoteId) {
-        this.togglePinNote(this.activeNoteId);
-      }
-    });
-
-    // Inserción de Imágenes
-    document.getElementById('btnInsertImage')?.addEventListener('click', () => {
-      haptics.playTap();
-      this.dom.fileInputImage.click();
-    });
-
-    this.dom.fileInputImage?.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (file) this.processAndInsertImage(file);
-      e.target.value = '';
-    });
-
-    // Tabs de vista
-    this.dom.tabEditor.addEventListener('click', () => {
-      haptics.playTap();
-      this.switchView('editor');
-    });
-
-    this.dom.tabPreview.addEventListener('click', () => {
-      haptics.playTap();
-      this.switchView('preview');
-    });
-
-    this.dom.tabBroadsheet.addEventListener('click', () => {
-      haptics.playTap();
-      this.switchView('broadsheet');
-    });
-
-    this.dom.tabGraph.addEventListener('click', () => {
-      haptics.playTap();
-      this.switchView('graph');
-    });
-
-    // Drawer y Sidebar móvil
-    this.dom.btnToggleSidebar.addEventListener('click', () => {
-      haptics.playTap();
-      this.dom.sidebar.classList.toggle('open');
-    });
-
-    this.dom.btnOpenDrawer.addEventListener('click', () => {
-      haptics.playTap();
-      this.openExportDrawer();
-    });
-
-    this.dom.btnCloseDrawer.addEventListener('click', () => {
-      haptics.playTap();
-      this.closeExportDrawer();
-    });
-
-    this.dom.drawerBackdrop?.addEventListener('click', () => {
-      this.closeExportDrawer();
-    });
-
-    // Cerrar modal o drawer con tecla Escape
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        if (this.dom.slideDrawer.classList.contains('open')) {
-          this.closeExportDrawer();
-        }
-        if (this.dom.settingsModal?.classList.contains('open')) {
-          this.dom.settingsModal.classList.remove('open');
-        }
-      }
-    });
-
-    // Exportaciones
-    document.getElementById('btnExportMD')?.addEventListener('click', () => this.exportCurrentNote('markdown'));
-    document.getElementById('btnExportHTML')?.addEventListener('click', () => this.exportCurrentNote('html'));
-    document.getElementById('btnExportJSON')?.addEventListener('click', () => this.exportAllNotesJSON());
-    document.getElementById('btnDeleteCurrentNote')?.addEventListener('click', () => this.deleteCurrentNote());
-
-    // Toolbar de formato
-    document.querySelectorAll('.tool-btn[data-format]').forEach(btn => {
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-      });
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const fmt = btn.getAttribute('data-format');
-        this.applyFormat(fmt);
-      });
-    });
-
-    // Controles de zoom de grafo
-    document.getElementById('btnGraphZoomIn')?.addEventListener('click', () => this.graph?.zoomIn());
-    document.getElementById('btnGraphZoomOut')?.addEventListener('click', () => this.graph?.zoomOut());
-    document.getElementById('btnGraphReset')?.addEventListener('click', () => this.graph?.resetView());
-
-    // Inicializar Redimensionamiento de Barra Lateral y Arrastre Horizontal
-    this.setupSidebarResizer();
-    this.setupFilterTabsDragScroll();
-  }
-
-  setupSidebarResizer() {
-    const resizer = this.dom.sidebarResizer;
-    const sidebar = this.dom.sidebar;
-    if (!resizer || !sidebar) return;
-
-    // Restaurar ancho guardado previamente
-    const savedWidth = localStorage.getItem('auranotes_sidebar_width');
-    if (savedWidth) {
-      const w = parseInt(savedWidth, 10);
-      if (w >= 240 && w <= 650) {
-        sidebar.style.width = `${w}px`;
-        sidebar.style.minWidth = `${w}px`;
-      }
+    if (!user) {
+      this.notes = this.readLocalCache(DEFAULT_WORKSPACE_ID);
+      this.dom.syncLabel.setAttribute('data-state', 'local');
+      this.dom.syncLabel.textContent = 'Local';
+      this.setWorkspaceLoading(false);
+      this.renderAll();
+      await this.checkVaultLockState();
+      this.hasInitialSync = true;
+      return;
     }
 
-    let isResizing = false;
+    const cached = this.readLocalCache(ws);
+    const syncKey = getLastSyncKey(ws);
+    const storedCursor = cached.length > 0 ? (localStorage.getItem(syncKey) || '') : '';
 
-    resizer.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      isResizing = true;
-      resizer.classList.add('is-resizing');
-      document.body.classList.add('is-resizing-sidebar');
-    });
+    // Delta sync: si ya hay caché local y cursor previo, solo lee cambios posteriores
+    const res = await firebaseSync.loadNotes(ws, storedCursor);
+    if (!this.syncGuard.isCurrent(ctx)) return;
 
-    window.addEventListener('mousemove', (e) => {
-      if (!isResizing) return;
-      const newWidth = Math.max(250, Math.min(650, e.clientX));
-      sidebar.style.width = `${newWidth}px`;
-      sidebar.style.minWidth = `${newWidth}px`;
-    });
-
-    window.addEventListener('mouseup', () => {
-      if (isResizing) {
-        isResizing = false;
-        resizer.classList.remove('is-resizing');
-        document.body.classList.remove('is-resizing-sidebar');
-        localStorage.setItem('auranotes_sidebar_width', parseInt(sidebar.style.width, 10));
+    if (res && Array.isArray(res.notes)) {
+      if (!res.incremental && res.empty && !res.fromCache && cached.length > 0) {
+        this.notes = cached;
+        await firebaseSync.uploadNotesBatch(this.notes, ws);
+      } else {
+        this.notes = mergeNotesLWW(cached, res.notes);
       }
-    });
-  }
-
-  setupFilterTabsDragScroll() {
-    const tabs = this.dom.filterTabsContainer;
-    if (!tabs) return;
-
-    let isDown = false;
-    let startX = 0;
-    let scrollLeft = 0;
-    let hasMoved = false;
-
-    tabs.addEventListener('mousedown', (e) => {
-      isDown = true;
-      hasMoved = false;
-      tabs.classList.add('grabbing');
-      startX = e.pageX - tabs.offsetLeft;
-      scrollLeft = tabs.scrollLeft;
-    });
-
-    window.addEventListener('mouseup', () => {
-      if (isDown) {
-        isDown = false;
-        tabs.classList.remove('grabbing');
+      const nextCursor = computeSyncCursor(this.notes) || res.cursor || storedCursor;
+      if (nextCursor) {
+        try { localStorage.setItem(syncKey, nextCursor); } catch (e) {}
       }
-    });
+    this.saveLocalCache(ws);
+    } else {
+      this.notes = cached;
+    }
+    await this.checkVaultLockState();
 
-    tabs.addEventListener('mouseleave', () => {
-      if (isDown) {
-        isDown = false;
-        tabs.classList.remove('grabbing');
-      }
-    });
+    this.setWorkspaceLoading(false);
+    this.renderAll();
+    this.hasInitialSync = true;
 
-    tabs.addEventListener('mousemove', (e) => {
-      if (!isDown) return;
-      e.preventDefault();
-      const x = e.pageX - tabs.offsetLeft;
-      const walk = (x - startX) * 1.5;
-      if (Math.abs(walk) > 4) {
-        hasMoved = true;
-      }
-      tabs.scrollLeft = scrollLeft - walk;
-    });
+    const liveCursor = computeSyncCursor(this.notes);
+    this.unsubscribeLive = firebaseSync.listenLiveUpdates(ws, (changedNotes, metadata, isDelta) => {
+      if (!this.syncGuard.isCurrent(ctx)) return;
+      if (metadata?.hasPendingWrites) return;
+      if (isDelta && (!changedNotes || changedNotes.length === 0)) return;
 
-    // Evitar que el clic en un filtro cambie de categoría si se estaba arrastrando horizontalmente
-    tabs.querySelectorAll('.obj-filter-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        if (hasMoved) {
-          e.stopImmediatePropagation();
-          e.preventDefault();
+      const isTyping =
+        document.activeElement === this.dom.titleInput ||
+        document.activeElement === this.dom.editorBody ||
+        this.dom.editorBody.contains(document.activeElement);
+
+      let next = isDelta ? mergeNotesLWW(this.notes, changedNotes) : sortNotesByUpdated(changedNotes);
+      if (isTyping && this.activeNoteId) {
+        const localCurrent = this.notes.find(n => n.id === this.activeNoteId);
+        if (localCurrent) {
+          const i = next.findIndex(n => n.id === this.activeNoteId);
+          if (i >= 0) next[i] = localCurrent;
+          else next.unshift(localCurrent);
         }
-      }, true);
-    });
+      }
+
+      this.notes = next;
+      const nextCursor = computeSyncCursor(this.notes);
+      if (nextCursor) {
+        try { localStorage.setItem(syncKey, nextCursor); } catch (e) {}
+      }
+      this.saveLocalCache(ws);
+      this.renderSidebar();
+      if (this.currentView === 'cards') this.renderCards();
+      if (this.currentView === 'tasks') this.renderTasksView();
+      if (this.currentView === 'graph' && this.graph) this.graph.setData(this.getLiveNotes());
+      if (this.currentView === 'editor') {
+        this.updateBacklinks();
+        this.updateMiniGraph();
+      }
+    }, liveCursor);
   }
 
-  initModules() {
-    this.graph = new NotesGraph(this.dom.graphCanvas, (noteId) => {
-      haptics.playSwitch();
-      this.selectNote(noteId);
-      this.switchView('editor');
-    });
-
-    this.cmdPalette = new CommandPalette(this);
+  getLiveNotes() {
+    return this.notes.filter(n => !n.isDeleted && !n.isArchived && !n.isTemplate);
   }
 
-  createNewNote() {
-    const newNote = {
+  getArchivedNotes() {
+    return this.notes.filter(n => !n.isDeleted && !!n.isArchived && !n.isTemplate);
+  }
+
+  getCustomTemplates() {
+    return sortNotesByUpdated(this.notes.filter(n => !n.isDeleted && !!n.isTemplate));
+  }
+
+  loadSavedViews() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('memora_saved_views') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  persistSavedViews() {
+    try {
+      localStorage.setItem('memora_saved_views', JSON.stringify(this.tableState.savedViews || []));
+    } catch (e) {}
+  }
+
+  patchNoteMeta(id, patch = {}) {
+    const note = this.notes.find(n => n.id === id && !n.isDeleted);
+    if (!note) return;
+    if ('status' in patch) note.status = normalizeStatus(patch.status);
+    if ('priority' in patch) note.priority = normalizePriority(patch.priority);
+    if ('dueDate' in patch) note.dueDate = normalizeDueDate(patch.dueDate);
+    note.updatedAt = new Date().toISOString();
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    if (this.activeNoteId === id) this.syncInspectorState(note);
+    this.renderSidebar();
+    if (this.currentView === 'table') this.renderTableViewHost();
+    else if (this.currentView === 'kanban') this.renderKanbanViewHost();
+    else if (this.currentView === 'calendar') this.renderCalendarViewHost();
+    else if (this.currentView === 'progress') this.renderProgressViewHost();
+    else if (this.currentView === 'cards') this.renderCards();
+    else if (this.currentView === 'tasks') this.renderTasksView();
+  }
+
+  createNoteWithMeta(meta = {}) {
+    const cleanTag = normalizeTag((meta.tags && meta.tags[0]) || this.selectedTag || '');
+    const note = {
       id: `note_${Date.now()}`,
-      title: 'Nota sin título',
-      type: 'idea',
-      color: 'amber',
+      title: (meta.title || 'Sin título').trim() || 'Sin título',
+      type: meta.type || 'idea',
+      color: normalizeNoteColor(meta.color || 'graphite'),
       cover: null,
-      tags: ['Ideas'],
-      updatedAt: new Date().toISOString(),
-      content: ''
+      isPinned: false,
+      isArchived: false,
+      isTemplate: !!meta.isTemplate,
+      status: normalizeStatus(meta.status || 'todo'),
+      priority: normalizePriority(meta.priority || 'medium'),
+      dueDate: normalizeDueDate(meta.dueDate || null),
+      tags: Array.isArray(meta.tags) && meta.tags.length ? meta.tags.map(normalizeTag).filter(Boolean) : (cleanTag ? [cleanTag] : []),
+      content: meta.content || '',
+      updatedAt: new Date().toISOString()
     };
-    this.notes.unshift(newNote);
-    this.saveLocalNotes();
-    firebaseSync.saveNote(newNote, this.getActiveWorkspaceId());
-    this.renderNoteList();
-    this.selectNote(newNote.id);
-    this.dom.titleInput.focus();
-    this.dom.titleInput.select();
-    this.showToast('Nueva nota creada');
-    haptics.playChime();
+    this.notes.unshift(note);
+    this.runRulesForNote('note_created', note);
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.activeNoteId = note.id;
+    this.renderSidebar();
+    this.switchView('editor');
+    if (note.title === 'Sin título') this.dom.titleInput.focus();
+    else this.dom.editorBody.focus();
   }
 
-  selectNote(id, playSound = true) {
+  openTemplatesDialog() {
+    renderTemplatesDialog(this.dom.templatesList, {
+      customTemplates: this.getCustomTemplates(),
+      onUseTemplate: (tpl) => this.useTemplate(tpl),
+      onEditTemplate: (id) => {
+        this.dom.templatesDialog.close();
+        this.openNoteInEditor(id);
+      },
+      onDeleteTemplate: async (id) => {
+        const ok = await this.showConfirm('Eliminar plantilla', '¿Eliminar esta plantilla guardada?', 'Eliminar');
+        if (!ok) return;
+        this.notes = this.notes.filter(n => n.id !== id);
+        this.saveLocalCache();
+        firebaseSync.deleteNote(id, this.getWorkspaceId());
+        this.openTemplatesDialog();
+        this.showToast('Plantilla eliminada');
+      }
+    });
+    if (!this.dom.templatesDialog.open) this.dom.templatesDialog.showModal();
+  }
+
+  async useTemplate(tpl) {
+    this.dom.templatesDialog.close();
+    const rawTitle = await this.showInputDialog('Nueva nota desde plantilla', tpl.title || 'Título', tpl.title || '', 'Crear');
+    if (rawTitle === null) return;
+    const finalTitle = rawTitle.trim() || tpl.title || 'Sin título';
+    const content = applyTemplateVariables(tpl.content || '', finalTitle, new Date());
+    this.createNoteWithMeta({
+      title: finalTitle,
+      type: tpl.type || 'idea',
+      color: tpl.color || 'graphite',
+      tags: Array.isArray(tpl.tags) ? tpl.tags : [],
+      status: tpl.status || 'todo',
+      priority: tpl.priority || 'medium',
+      content
+    });
+    this.showToast('Nota creada desde plantilla');
+  }
+
+  async saveNoteAsTemplate(noteId) {
+    const src = this.notes.find(n => n.id === noteId && !n.isDeleted);
+    if (!src) return;
+    const name = await this.showInputDialog('Guardar como plantilla', 'Nombre de la plantilla', src.title || 'Mi plantilla', 'Guardar');
+    if (!name || !name.trim()) return;
+    const tpl = {
+      id: `tpl_${Date.now()}`,
+      title: name.trim().slice(0, 120),
+      type: src.type || 'idea',
+      color: normalizeNoteColor(src.color),
+      cover: null,
+      isPinned: false,
+      isArchived: false,
+      isDeleted: false,
+      isTemplate: true,
+      status: normalizeStatus(src.status),
+      priority: normalizePriority(src.priority),
+      dueDate: null,
+      tags: Array.isArray(src.tags) ? [...src.tags] : [],
+      content: String(src.content || ''),
+      updatedAt: new Date().toISOString()
+    };
+    this.notes.unshift(tpl);
+    this.saveLocalCache();
+    firebaseSync.saveNote(tpl, this.getWorkspaceId());
+    this.showToast('Plantilla guardada');
+  }
+
+  renderTableViewHost() {
+    renderTableView(this.dom.tableView, {
+      notes: this.notes,
+      tags: buildNestedTagTree(this.getLiveNotes()),
+      state: { ...this.tableState, query: this.searchQuery },
+      onOpenNote: (id) => this.openNoteInEditor(id),
+      onPatchNote: (id, patch) => this.patchNoteMeta(id, patch),
+      onCreateNote: (meta) => this.createNoteWithMeta(meta),
+      onStateChange: (next) => {
+        Object.assign(this.tableState, next);
+        this.renderTableViewHost();
+      },
+      onSaveView: async () => {
+        const name = await this.showInputDialog('Guardar vista de tabla', 'Ej: Urgentes', '', 'Guardar');
+        if (!name || !name.trim()) return;
+        const id = `view_${Date.now()}`;
+        this.tableState.savedViews.push({
+          id,
+          name: name.trim().slice(0, 32),
+          custom: true,
+          filters: {
+            status: this.tableState.status,
+            priority: this.tableState.priority,
+            tag: this.tableState.tag,
+            due: this.tableState.due
+          }
+        });
+        this.tableState.activeViewId = id;
+        this.persistSavedViews();
+        this.renderTableViewHost();
+        this.showToast('Vista guardada');
+      },
+      onDeleteView: (id) => {
+        this.tableState.savedViews = this.tableState.savedViews.filter(v => v.id !== id);
+        if (this.tableState.activeViewId === id) this.tableState.activeViewId = 'all';
+        this.persistSavedViews();
+        this.renderTableViewHost();
+      }
+    });
+  }
+
+  renderKanbanViewHost() {
+    renderKanbanView(this.dom.kanbanView, {
+      notes: this.notes,
+      tags: buildNestedTagTree(this.getLiveNotes()),
+      state: { ...this.kanbanState, query: this.searchQuery },
+      onOpenNote: (id) => this.openNoteInEditor(id),
+      onPatchNote: (id, patch) => this.patchNoteMeta(id, patch),
+      onCreateNote: (meta) => this.createNoteWithMeta(meta),
+      onStateChange: (next) => {
+        Object.assign(this.kanbanState, next);
+        this.renderKanbanViewHost();
+      }
+    });
+  }
+
+  renderCalendarViewHost() {
+    renderCalendarView(this.dom.calendarView, {
+      notes: this.notes,
+      state: this.calendarState,
+      onOpenNote: (id) => this.openNoteInEditor(id),
+      onPatchNote: (id, patch) => this.patchNoteMeta(id, patch),
+      onStateChange: (next) => {
+        Object.assign(this.calendarState, next);
+        this.renderCalendarViewHost();
+      },
+      onCreateNoteForDate: (iso) => this.createNoteWithMeta({
+        title: `Nota ${iso}`,
+        dueDate: iso,
+        status: 'todo'
+      }),
+      onExportICS: () => {
+        const ics = buildICSExport(this.notes);
+        this.downloadBlob(ics, 'text/calendar;charset=utf-8', 'cynthia-calendario.ics');
+        this.showToast('Calendario .ics exportado');
+      }
+    });
+  }
+
+  loadAutomations() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('cynthia_automations') || 'null');
+      return Array.isArray(saved) ? saved : DEFAULT_AUTOMATIONS.map(r => ({ ...r }));
+    } catch {
+      return DEFAULT_AUTOMATIONS.map(r => ({ ...r }));
+    }
+  }
+
+  saveAutomations() {
+    try { localStorage.setItem('cynthia_automations', JSON.stringify(this.automations)); } catch {}
+  }
+
+  loadAutomationLogs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('cynthia_automation_logs') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  }
+
+  loadPluginsState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('cynthia_plugins') || 'null');
+      return saved && typeof saved === 'object' ? saved : { pdf: true, ics: true, weekly: true };
+    } catch {
+      return { pdf: true, ics: true, weekly: true };
+    }
+  }
+
+  runRulesForNote(eventType, note, payload = {}) {
+    if (!note || note.isTemplate || note.isDeleted) return false;
+    const { patch, logs } = evaluateAutomations(eventType, note, this.automations, payload);
+    let changed = false;
+    if (patch.status && note.status !== patch.status) { note.status = patch.status; changed = true; }
+    if (patch.priority && note.priority !== patch.priority) { note.priority = patch.priority; changed = true; }
+    if (patch.color && note.color !== patch.color) { note.color = patch.color; changed = true; }
+    if (patch.addTag) {
+      note.tags = Array.isArray(note.tags) ? note.tags : [];
+      if (!note.tags.includes(patch.addTag)) { note.tags.push(patch.addTag); changed = true; }
+    }
+    if (logs.length > 0) {
+      this.automationLogs = [...logs, ...this.automationLogs].slice(0, 30);
+      try { localStorage.setItem('cynthia_automation_logs', JSON.stringify(this.automationLogs)); } catch {}
+    }
+    return changed;
+  }
+
+  async refreshAttachmentsIndex() {
+    this.attachmentsCache = await listAllAttachments();
+    this.rebuildOcrMatchMap();
+  }
+
+  rebuildOcrMatchMap() {
+    this.ocrMatchMap.clear();
+    if (!this.searchQuery) return;
+    const hits = searchAttachmentsByQuery(this.attachmentsCache, this.searchQuery);
+    hits.forEach(h => {
+      if (!this.ocrMatchMap.has(h.noteId)) this.ocrMatchMap.set(h.noteId, h);
+    });
+  }
+
+  async renderNoteAttachments(noteId) {
+    if (!this.dom.attachmentsSection || !this.dom.attachmentsList) return;
+    const items = await listNoteAttachments(noteId);
+    this.dom.attachmentsList.innerHTML = '';
+    if (!items.length) {
+      this.dom.attachmentsSection.hidden = true;
+      return;
+    }
+    this.dom.attachmentsSection.hidden = false;
+    items.forEach(rec => {
+      const card = document.createElement('div');
+      card.className = 'attach-card';
+
+      const head = document.createElement('div');
+      head.className = 'attach-head';
+      const title = document.createElement('span');
+      title.className = 'attach-name';
+      title.textContent = rec.filename || 'Adjunto';
+      const engine = document.createElement('span');
+      engine.className = 'attach-engine';
+      engine.textContent = `${rec.engine || 'Local'}${rec.storage === 'r2' ? ' · R2' : ''}`;
+      head.append(title, engine);
+
+      if (rec.mime?.startsWith('image/') && rec.dataUrl) {
+        const img = document.createElement('img');
+        img.src = rec.dataUrl;
+        img.alt = rec.filename || 'Imagen adjunta';
+        img.className = 'attach-thumb';
+        card.appendChild(img);
+      }
+
+      const ta = document.createElement('textarea');
+      ta.className = 'attach-ocr-text';
+      ta.rows = 3;
+      ta.value = rec.ocrText || '';
+      ta.placeholder = 'Texto extraído por OCR (editable)…';
+      ta.addEventListener('change', async () => {
+        rec.ocrText = ta.value;
+        await saveAttachmentRecord(rec);
+        await this.refreshAttachmentsIndex();
+        this.showToast('Texto OCR guardado');
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'tpl-actions';
+      const rerun = document.createElement('button');
+      rerun.type = 'button';
+      rerun.className = 'btn-outline btn-sm';
+      rerun.textContent = 'Ejecutar OCR';
+      rerun.addEventListener('click', async () => {
+        rerun.disabled = true;
+        rerun.textContent = 'Leyendo…';
+        const out = await runOCR(rec.dataUrl, rec.mime || '');
+        rec.ocrText = out.text || rec.ocrText;
+        rec.engine = out.engine;
+        rec.confidence = out.confidence;
+        await saveAttachmentRecord(rec);
+        await this.refreshAttachmentsIndex();
+        this.renderNoteAttachments(noteId);
+        this.showToast(out.offline ? 'Servidor OCR local apagado' : `OCR listo (${Math.round((out.confidence || 0) * 100)}%)`);
+      });
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn-outline btn-danger-text btn-sm';
+      del.textContent = 'Eliminar';
+      del.addEventListener('click', async () => {
+        await deleteAttachmentRecord(rec.id);
+        await this.refreshAttachmentsIndex();
+        this.renderNoteAttachments(noteId);
+      });
+      actions.append(rerun, del);
+
+      card.append(head, ta, actions);
+      this.dom.attachmentsList.appendChild(card);
+    });
+  }
+
+  async handleAttachOcrFile(file) {
+    if (!file || !this.activeNoteId) return;
+    const noteId = this.activeNoteId;
+    const attId = `att_${Date.now()}`;
+    const dataUrl = await readFileAsDataURL(file);
+    let storage = 'indexeddb';
+    try {
+      const r2 = await uploadToR2IfConfigured(attId, file, () => firebaseSync.auth?.currentUser?.getIdToken());
+      if (r2.uploaded) storage = 'r2';
+    } catch {
+      this.showToast('R2 no disponible; guardado en caché local');
+    }
+
+    const rec = {
+      id: attId,
+      noteId,
+      filename: file.name || 'archivo',
+      mime: file.type || 'application/octet-stream',
+      size: file.size || 0,
+      storage,
+      dataUrl: file.size <= 3 * 1024 * 1024 ? dataUrl : '',
+      ocrText: '',
+      engine: 'Analizando…',
+      confidence: 0,
+      createdAt: new Date().toISOString()
+    };
+    await saveAttachmentRecord(rec);
+    await this.renderNoteAttachments(noteId);
+
+    const out = await runOCR(dataUrl, rec.mime);
+    rec.ocrText = out.text || '';
+    rec.engine = out.engine;
+    rec.confidence = out.confidence || 0;
+    await saveAttachmentRecord(rec);
+    await this.refreshAttachmentsIndex();
+    await this.renderNoteAttachments(noteId);
+    this.showToast(out.offline ? 'Adjunto guardado (inicia ocr-server para OCR avanzado)' : `OCR completado: ${rec.engine}`);
+  }
+
+  toggleVoiceDictation(target = 'editor') {
+    if (!this.voiceDictator) {
+      this.voiceDictator = new VoiceDictator({
+        onPartial: (txt) => {
+          if (this.voiceTarget === 'editor' && this.dom.voiceLiveStatus) {
+            this.dom.voiceLiveStatus.hidden = !txt;
+            this.dom.voiceLiveStatus.textContent = txt ? `Escuchando: ${txt}` : '';
+          }
+        },
+        onFinal: (txt) => {
+          if (!txt) return;
+          if (this.voiceTarget === 'capture') {
+            this.openCapture(this.captureMode);
+            const cur = this.dom.captureBody.value;
+            this.dom.captureBody.value = cur ? `${cur} ${txt}` : txt;
+          } else if (this.activeNoteId) {
+            const p = document.createElement('p');
+            p.textContent = txt;
+            this.dom.editorBody.appendChild(p);
+            this.onNoteChanged();
+          }
+        },
+        onStatus: (msg) => {
+          if (msg) this.showToast(msg);
+          const isAct = !!this.voiceDictator?.active;
+          this.dom.btnVoiceDictate?.setAttribute('aria-pressed', String(isAct));
+          if (this.dom.btnVoiceDictate) this.dom.btnVoiceDictate.textContent = isAct ? 'Detener' : 'Dictar';
+        }
+      });
+    }
+
+    if (this.voiceDictator.active) {
+      this.voiceDictator.stop();
+      this.dom.voiceLiveStatus.hidden = true;
+      this.dom.btnVoiceDictate.setAttribute('aria-pressed', 'false');
+      this.dom.btnVoiceDictate.textContent = 'Dictar';
+      return;
+    }
+    this.voiceTarget = target;
+    const ok = this.voiceDictator.start();
+    if (ok && target === 'editor') {
+      this.dom.btnVoiceDictate.setAttribute('aria-pressed', 'true');
+      this.dom.btnVoiceDictate.textContent = 'Detener';
+    }
+  }
+
+  getVaultMetaKey(ws = null) {
+    const id = ws || this.getWorkspaceId();
+    return `cynthia_e2ee_meta_${id}`;
+  }
+
+  loadVaultMetaLocal(ws = null) {
+    try {
+      return JSON.parse(localStorage.getItem(this.getVaultMetaKey(ws)) || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  syncE2EEUI() {
+    if (!this.dom.e2eeStatusText) return;
+    const meta = this.vaultMeta || this.loadVaultMetaLocal();
+    if (meta && this.vaultDek) {
+      this.dom.e2eeStatusText.textContent = 'Activo y desbloqueado (AES-256-GCM en memoria).';
+      this.dom.btnEnableE2EE.hidden = true;
+      this.dom.btnLockVault.hidden = false;
+      this.dom.btnDisableE2EE.hidden = false;
+    } else if (meta && !this.vaultDek) {
+      this.dom.e2eeStatusText.textContent = 'Activo y bloqueado.';
+      this.dom.btnEnableE2EE.hidden = true;
+      this.dom.btnLockVault.hidden = true;
+      this.dom.btnDisableE2EE.hidden = false;
+    } else {
+      this.dom.e2eeStatusText.textContent = 'Desactivado. Actívalo para que nadie en el servidor pueda leer tus notas.';
+      this.dom.btnEnableE2EE.hidden = false;
+      this.dom.btnLockVault.hidden = true;
+      this.dom.btnDisableE2EE.hidden = true;
+    }
+  }
+
+  async persistEncryptedNoteIfNeeded(note) {
+    if (!this.vaultDek || !note) return note;
+    return encryptNoteForStorage(note, this.vaultDek);
+  }
+
+  async saveLocalCacheEncrypted() {
+    const ws = this.getWorkspaceId();
+    if (this.vaultDek) {
+      const encList = await Promise.all(this.notes.map(n => encryptNoteForStorage(n, this.vaultDek)));
+      try { localStorage.setItem(buildStorageKey(ws), JSON.stringify(encList)); } catch {}
+    } else {
+      this.saveLocalCache(ws);
+    }
+  }
+
+  async openShareDialog(noteId = this.activeNoteId) {
+    const note = this.notes.find(n => n.id === noteId && !n.isDeleted);
+    if (!note) {
+      this.showToast('Abre una nota para compartir');
+      return;
+    }
+    this.shareTargetNoteId = note.id;
+    this.dom.shareCreatedBox.hidden = true;
+    this.renderActiveSharesList(note.id);
+    this.syncE2EEUI();
+    if (!this.dom.shareDialog.open) this.dom.shareDialog.showModal();
+  }
+
+  renderActiveSharesList(noteId) {
+    const host = this.dom.activeSharesList;
+    host.innerHTML = '';
+    const items = listSharesForNote(noteId).filter(s => !s.revoked);
+    if (!items.length) {
+      const p = document.createElement('p');
+      p.className = 'account-note';
+      p.textContent = 'Sin enlaces activos para esta nota.';
+      host.appendChild(p);
+      return;
+    }
+    items.forEach(s => {
+      const row = document.createElement('div');
+      row.className = 'trash-row';
+      const info = document.createElement('div');
+      info.className = 'share-row-info';
+      const t = document.createElement('span');
+      t.className = 'trash-row-title';
+      t.textContent = s.role === 'editor' ? 'Editor en vivo' : 'Solo lectura';
+      const sub = document.createElement('span');
+      sub.className = 'trash-row-date';
+      sub.textContent = s.expiresAt ? `Caduca ${new Date(s.expiresAt).toLocaleDateString('es-ES')}` : 'Sin caducidad';
+      info.append(t, sub);
+
+      const acts = document.createElement('div');
+      acts.className = 'trash-row-actions';
+      if (s.localKeyHint) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn-outline btn-sm';
+        copyBtn.textContent = 'Copiar';
+        copyBtn.addEventListener('click', () => {
+          const url = buildShareUrl(s.id, s.localKeyHint);
+          navigator.clipboard?.writeText(url).catch(() => {});
+          this.showToast('Enlace copiado');
+        });
+        acts.appendChild(copyBtn);
+      }
+      const revBtn = document.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'btn-outline btn-danger-text btn-sm';
+      revBtn.textContent = 'Revocar';
+      revBtn.addEventListener('click', async () => {
+        await revokeShareById(s.id, (id) => firebaseSync.revokeShareDoc(id));
+        this.renderActiveSharesList(noteId);
+        this.showToast('Enlace revocado');
+      });
+      acts.appendChild(revBtn);
+
+      row.append(info, acts);
+      host.appendChild(row);
+    });
+  }
+
+  async checkVaultLockState() {
+    let meta = this.loadVaultMetaLocal();
+    if (!meta && this.currentUser) {
+      try { meta = await firebaseSync.getVaultMeta(this.getWorkspaceId()); } catch {}
+      if (meta) localStorage.setItem(this.getVaultMetaKey(), JSON.stringify(meta));
+    }
+    this.vaultMeta = meta || null;
+    this.syncE2EEUI();
+    const hasEnc = this.notes.some(n => n && n.enc && n.ciphertext);
+    if (this.vaultMeta && hasEnc && !this.vaultDek && !this.dom.vaultUnlockDialog.open) {
+      this.dom.unlockErrorMsg.hidden = true;
+      this.dom.unlockSecretInput.value = '';
+      this.dom.vaultUnlockDialog.showModal();
+    }
+  }
+
+  renderQueriesViewHost() {
+    renderQueriesView(this.dom.queriesView, {
+      notes: this.notes,
+      state: this.queriesState,
+      onOpenNote: (id) => this.openNoteInEditor(id),
+      onStateChange: (next) => {
+        Object.assign(this.queriesState, next);
+        this.renderQueriesViewHost();
+      }
+    });
+  }
+
+  renderCanvasViewHost() {
+    if (!this.canvasBoard) {
+      this.canvasBoard = new InfiniteCanvasBoard(this.dom.canvasView, {
+        getNotes: () => this.getLiveNotes(),
+        onOpenNote: (id) => this.openNoteInEditor(id),
+        onToast: (m) => this.showToast(m)
+      });
+    }
+    this.canvasBoard.mount();
+  }
+
+  renderAutomationsViewHost() {
+    renderAutomationsView(this.dom.automationsView, {
+      rules: this.automations,
+      logs: this.automationLogs,
+      notes: this.notes,
+      plugins: this.pluginsState,
+      onToggleRule: (id, enabled) => {
+        const r = this.automations.find(x => x.id === id);
+        if (r) r.enabled = enabled;
+        this.saveAutomations();
+        this.renderAutomationsViewHost();
+      },
+      onDeleteRule: (id) => {
+        this.automations = this.automations.filter(x => x.id !== id);
+        this.saveAutomations();
+        this.renderAutomationsViewHost();
+      },
+      onAddRule: (rule) => {
+        this.automations.unshift(rule);
+        this.saveAutomations();
+        this.renderAutomationsViewHost();
+        this.showToast('Regla añadida');
+      },
+      onTogglePlugin: (key, enabled) => {
+        this.pluginsState[key] = enabled;
+        try { localStorage.setItem('cynthia_plugins', JSON.stringify(this.pluginsState)); } catch {}
+        this.renderAutomationsViewHost();
+      },
+      onRunWeeklySummary: () => {
+        const content = buildWeeklySummaryContent(this.notes, new Date());
+        this.createNoteWithMeta({
+          title: `Resumen semanal ${getLocalDateISO()}`,
+          type: 'journal',
+          tags: ['diario'],
+          color: 'slate',
+          content
+        });
+        this.showToast('Resumen semanal creado');
+      },
+      onExportICS: () => {
+        const ics = buildICSExport(this.notes);
+        this.downloadBlob(ics, 'text/calendar;charset=utf-8', 'cynthia-calendario.ics');
+        this.showToast('Calendario .ics exportado');
+      },
+      onExportEditorialPDF: () => {
+        const ok = buildEditorialPrintWindow(this.notes);
+        if (!ok) this.showToast('Permite ventanas emergentes para generar el PDF');
+      }
+    });
+  }
+
+  renderProgressViewHost() {
+    renderProgressView(this.dom.progressView, {
+      notes: this.notes,
+      state: this.progressState,
+      onStateChange: (next) => {
+        Object.assign(this.progressState, next);
+        this.renderProgressViewHost();
+      }
+    });
+  }
+
+  getDeletedNotes() {
+    return this.notes.filter(n => !!n.isDeleted);
+  }
+
+  renderAll() {
+    this.renderSidebar();
+    const live = this.getLiveNotes();
+    if (this.activeNoteId && !this.notes.some(n => n.id === this.activeNoteId && !n.isDeleted)) {
+      this.activeNoteId = null;
+    }
+    if (!this.activeNoteId && live.length > 0) {
+      this.activeNoteId = live[0].id;
+    }
+    if (this.currentView === 'cards') {
+      this.renderCards();
+    } else if (this.currentView === 'tasks') {
+      this.renderTasksView();
+    } else if (this.currentView === 'table') {
+      this.renderTableViewHost();
+    } else if (this.currentView === 'kanban') {
+      this.renderKanbanViewHost();
+    } else if (this.currentView === 'calendar') {
+      this.renderCalendarViewHost();
+    } else if (this.currentView === 'progress') {
+      this.renderProgressViewHost();
+    } else if (this.currentView === 'queries') {
+      this.renderQueriesViewHost();
+    } else if (this.currentView === 'canvas') {
+      this.renderCanvasViewHost();
+    } else if (this.currentView === 'automations') {
+      this.renderAutomationsViewHost();
+    } else if (this.currentView === 'graph') {
+      this.graph?.setData(live);
+    } else {
+      if (this.activeNoteId) this.selectNote(this.activeNoteId);
+      else this.showEmptyEditor();
+    }
+  }
+
+  showEmptyEditor() {
+    this.activeNoteId = null;
+    this.dom.docContainer.hidden = true;
+    this.dom.emptyStage.hidden = false;
+    this.dom.breadcrumbActive.textContent = '';
+    this.updateMiniGraph();
+  }
+
+  renderSidebar() {
+    const live = this.getLiveNotes();
+    const archived = this.getArchivedNotes();
+    this.dom.countAll.textContent = live.length ? String(live.length) : '';
+    const openTasks = extractTasksAcrossNotes(live).filter(t => !t.checked).length;
+    this.dom.countTasks.textContent = openTasks ? String(openTasks) : '';
+    this.dom.countArchive.textContent = archived.length ? String(archived.length) : '';
+    this.updateTrashBadge();
+    this.renderTagTree(live);
+    this.renderNotesList(live);
+  }
+
+  renderTagTree(liveNotes) {
+    const tree = buildNestedTagTree(liveNotes);
+    this.dom.tagTree.innerHTML = '';
+
+    if (tree.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'insp-empty';
+      empty.style.padding = '2px 10px';
+      empty.textContent = 'Sin etiquetas';
+      this.dom.tagTree.appendChild(empty);
+      return;
+    }
+
+    tree.forEach(item => {
+      if (item.parentPath) {
+        const parts = item.path.split('/');
+        let ancestor = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          ancestor = ancestor ? `${ancestor}/${parts[i]}` : parts[i];
+          if (this.collapsedTags.has(ancestor)) return;
+        }
+      }
+
+      const wrap = document.createElement('div');
+      wrap.className = 'tag-tree-row';
+      wrap.style.paddingLeft = `${item.depth * 14}px`;
+
+      if (item.hasChildren) {
+        const caret = document.createElement('button');
+        caret.type = 'button';
+        caret.className = 'tag-caret';
+        const isClosed = this.collapsedTags.has(item.path);
+        caret.setAttribute('aria-label', isClosed ? `Expandir ${item.name}` : `Contraer ${item.name}`);
+        caret.textContent = isClosed ? '▸' : '▾';
+        caret.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.collapsedTags.has(item.path)) this.collapsedTags.delete(item.path);
+          else this.collapsedTags.add(item.path);
+          this.saveCollapsedTags();
+          this.renderTagTree(this.getLiveNotes());
+        });
+        wrap.appendChild(caret);
+      } else {
+        const sp = document.createElement('span');
+        sp.className = 'tag-caret-spacer';
+        wrap.appendChild(sp);
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `tag-row ${this.selectedTag === item.path ? 'active' : ''}`;
+      btn.innerHTML = `<span class="tag-row-name">#${this.escapeHtml(item.name)}</span><span class="tag-row-count">${item.count}</span>`;
+      btn.addEventListener('click', () => {
+        this.selectedTag = this.selectedTag === item.path ? null : item.path;
+        this.sidebarScope = 'all';
+        this.updateNavActive();
+        this.renderSidebar();
+        if (this.currentView === 'tasks' || this.currentView === 'graph') this.switchView('cards');
+        else if (this.currentView === 'cards') this.renderCards();
+      });
+
+      wrap.appendChild(btn);
+      this.dom.tagTree.appendChild(wrap);
+    });
+  }
+
+  filterNotes(baseList) {
+    let list = baseList;
+    if (this.selectedTag && this.sidebarScope !== 'archive') {
+      list = list.filter(n => noteMatchesTag(n, this.selectedTag));
+    }
+    if (this.searchQuery) {
+      this.rebuildOcrMatchMap();
+      const q = this.searchQuery.toLowerCase();
+      list = list.filter(n => {
+        const t = (n.title || '').toLowerCase().includes(q);
+        const c = (n.content || '').toLowerCase().includes(q);
+        const g = (n.tags || []).some(tag => tag.toLowerCase().includes(q));
+        const ocr = this.ocrMatchMap.has(n.id);
+        return t || c || g || ocr;
+      });
+    } else {
+      this.ocrMatchMap.clear();
+    }
+    return sortNotes(list, this.sortMode);
+  }
+
+  renderNotesList(liveNotes) {
+    const list = this.filterNotes(liveNotes);
+    this.dom.notesSectionLabel.textContent = this.selectedTag ? `#${this.selectedTag}` : 'Recientes';
+    this.dom.notesList.innerHTML = '';
+
+    if (list.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'insp-empty';
+      empty.style.padding = '8px 10px';
+      empty.textContent = this.searchQuery ? 'Sin resultados.' : 'Sin notas.';
+      this.dom.notesList.appendChild(empty);
+      return;
+    }
+
+    list.forEach(note => {
+      const row = document.createElement('div');
+      row.className = `note-row ${note.id === this.activeNoteId ? 'selected' : ''}`;
+      row.setAttribute('data-id', note.id);
+      row.setAttribute('data-color', normalizeNoteColor(note.color));
+      row.setAttribute('role', 'listitem');
+      row.innerHTML = `
+        <span class="note-dot" aria-hidden="true"></span>
+        <div class="note-row-body">
+          <div class="note-row-title">${this.escapeHtml(note.title || 'Sin título')}</div>
+        </div>
+      `;
+      row.addEventListener('click', () => {
+        this.openNoteInEditor(note.id);
+        if (window.innerWidth <= 860) this.closeMobileSidebar();
+      });
+      row.addEventListener('contextmenu', (e) => this.openContextMenu(e, note.id));
+      this.dom.notesList.appendChild(row);
+    });
+  }
+
+  updateNavActive() {
+    const v = this.currentView;
+    this.dom.navAll.classList.toggle('active', this.sidebarScope === 'all' && !this.selectedTag && v === 'cards');
+    this.dom.navToday.classList.toggle('active', this.sidebarScope === 'today' && v === 'editor');
+    this.dom.navTasks.classList.toggle('active', v === 'tasks');
+    this.dom.navArchive.classList.toggle('active', this.sidebarScope === 'archive' && v === 'cards');
+    this.dom.navTable.classList.toggle('active', v === 'table');
+    this.dom.navKanban.classList.toggle('active', v === 'kanban');
+    this.dom.navCalendar.classList.toggle('active', v === 'calendar');
+    this.dom.navProgress.classList.toggle('active', v === 'progress');
+    this.dom.navQueries.classList.toggle('active', v === 'queries');
+    this.dom.navCanvas.classList.toggle('active', v === 'canvas');
+    this.dom.navAutomations.classList.toggle('active', v === 'automations');
+  }
+
+  syncViewUI() {
+    const view = this.currentView;
+    this.dom.appShell.setAttribute('data-view', view);
+    this.dom.cardsView.hidden = view !== 'cards';
+    this.dom.writeView.hidden = view !== 'editor';
+    this.dom.tasksView.hidden = view !== 'tasks';
+    this.dom.tableView.hidden = view !== 'table';
+    this.dom.kanbanView.hidden = view !== 'kanban';
+    this.dom.calendarView.hidden = view !== 'calendar';
+    this.dom.progressView.hidden = view !== 'progress';
+    this.dom.queriesView.hidden = view !== 'queries';
+    this.dom.canvasView.hidden = view !== 'canvas';
+    this.dom.automationsView.hidden = view !== 'automations';
+    this.dom.graphView.hidden = view !== 'graph';
+
+    this.dom.tabCards.setAttribute('aria-selected', String(view === 'cards'));
+    this.dom.tabEditor.setAttribute('aria-selected', String(view === 'editor'));
+    this.dom.btnOpenGraph.setAttribute('aria-pressed', String(view === 'graph'));
+
+    const isEditor = view === 'editor';
+    this.dom.topbarSearchWrap.hidden = isEditor;
+    this.dom.breadcrumbWrap.hidden = !isEditor;
+    this.dom.btnToggleInspector.hidden = !isEditor;
+    this.dom.btnTopNewNote.hidden = !isEditor;
+    this.dom.btnOpenShare.hidden = !isEditor;
+
+    this.dom.captureShell.hidden = this.sidebarScope === 'archive';
+    this.updateInspectorVisibility();
+  }
+
+  switchView(view) {
+    this.currentView = view;
+    this.syncViewUI();
+    this.updateNavActive();
+
+    if (view === 'cards') {
+      this.graph?.stop();
+      this.renderCards();
+    } else if (view === 'editor') {
+      this.graph?.stop();
+      const target = this.notes.find(n => n.id === this.activeNoteId && !n.isDeleted) || this.getLiveNotes()[0];
+      if (target) this.selectNote(target.id);
+      else this.showEmptyEditor();
+    } else if (view === 'tasks') {
+      this.graph?.stop();
+      this.renderTasksView();
+    } else if (view === 'table') {
+      this.graph?.stop();
+      this.renderTableViewHost();
+    } else if (view === 'kanban') {
+      this.graph?.stop();
+      this.renderKanbanViewHost();
+    } else if (view === 'calendar') {
+      this.graph?.stop();
+      this.renderCalendarViewHost();
+    } else if (view === 'progress') {
+      this.graph?.stop();
+      this.renderProgressViewHost();
+    } else if (view === 'queries') {
+      this.graph?.stop();
+      this.renderQueriesViewHost();
+    } else if (view === 'canvas') {
+      this.graph?.stop();
+      this.renderCanvasViewHost();
+    } else if (view === 'automations') {
+      this.graph?.stop();
+      this.renderAutomationsViewHost();
+    } else if (view === 'graph') {
+      this.renderGraphFilters();
+      this.applyGraphFilter();
+      this.graph?.start();
+    }
+  }
+
+  openNoteInEditor(id) {
+    const note = this.notes.find(n => n.id === id && !n.isDeleted);
+    if (!note) return;
+    this.activeNoteId = id;
+    if (note.isArchived) this.sidebarScope = 'archive';
+    this.switchView('editor');
+    this.selectNote(id);
+  }
+
+  /* Vista Tarjetas (Imagen 1) */
+  openCapture(mode = 'note') {
+    this.captureMode = mode;
+    this.dom.captureCollapsed.hidden = true;
+    this.dom.captureForm.hidden = false;
+    this.dom.captureForm.setAttribute('data-color', this.captureColor);
+    this.syncSwatchGroup(this.dom.captureSwatches, this.captureColor);
+    this.dom.captureBody.placeholder = mode === 'checklist'
+      ? 'Una tarea por línea...'
+      : 'Escribe una nota...';
+    if (this.selectedTag && !this.dom.captureTag.value) {
+      this.dom.captureTag.value = `#${this.selectedTag}`;
+    }
+    this.dom.captureTitle.focus();
+  }
+
+  closeCapture() {
+    this.dom.captureForm.hidden = true;
+    this.dom.captureCollapsed.hidden = false;
+    this.dom.captureTitle.value = '';
+    this.dom.captureBody.value = '';
+    this.dom.captureTag.value = '';
+    this.captureColor = 'graphite';
+    this.captureMode = 'note';
+    this.dom.captureForm.setAttribute('data-color', 'graphite');
+  }
+
+  submitCapture() {
+    const rawTitle = this.dom.captureTitle.value.trim();
+    const rawBody = this.dom.captureBody.value.trim();
+    if (!rawTitle && !rawBody) {
+      this.closeCapture();
+      return;
+    }
+
+    let content = rawBody;
+    if (this.captureMode === 'checklist' && rawBody) {
+      content = rawBody
+        .split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .map(l => (l.startsWith('- [') ? l : `- [ ] ${l}`))
+        .join('\n');
+    }
+
+    const tagVal = normalizeTag(this.dom.captureTag.value || this.selectedTag || '');
+    const note = {
+      id: `note_${Date.now()}`,
+      title: rawTitle || content.split('\n')[0].replace(/^[#*>\-\[\]x\s]+/, '').slice(0, 60) || 'Sin título',
+      type: this.captureMode === 'checklist' ? 'project' : 'idea',
+      color: this.captureColor,
+      cover: null,
+      isPinned: false,
+      isArchived: false,
+      tags: tagVal ? [tagVal] : [],
+      content,
+      updatedAt: new Date().toISOString()
+    };
+
+    this.notes.unshift(note);
+    this.activeNoteId = note.id;
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.closeCapture();
+    this.sidebarScope = 'all';
+    this.renderSidebar();
+    this.renderCards();
+    this.showToast('Nota creada');
+  }
+
+  renderCards() {
+    const isArchive = this.sidebarScope === 'archive';
+    const base = isArchive ? this.getArchivedNotes() : this.getLiveNotes();
+    const list = this.filterNotes(base);
+
+    this.dom.pinnedGrid.innerHTML = '';
+    this.dom.regularGrid.innerHTML = '';
+
+    if (list.length === 0) {
+      this.dom.pinnedGroup.hidden = true;
+      this.dom.regularGroup.hidden = true;
+      this.dom.cardsEmpty.hidden = false;
+      this.dom.cardsEmptyText.textContent = isArchive
+        ? 'No hay notas archivadas.'
+        : (this.searchQuery || this.selectedTag ? 'Sin resultados.' : 'Sin notas aún.');
+      return;
+    }
+
+    if (this.dom.cardsCountLabel) {
+      const lbl = isArchive
+        ? `${list.length} archivada${list.length === 1 ? '' : 's'}`
+        : `${list.length} nota${list.length === 1 ? '' : 's'}`;
+      this.dom.cardsCountLabel.textContent = this.searchQuery ? `${lbl} para "${this.searchQuery}"` : lbl;
+    }
+
+    this.dom.cardsEmpty.hidden = true;
+    const pinned = isArchive ? [] : list.filter(n => !!n.isPinned);
+    const regular = isArchive ? list : list.filter(n => !n.isPinned);
+
+    if (pinned.length > 0) {
+      this.dom.pinnedGroup.hidden = false;
+      pinned.forEach(n => this.dom.pinnedGrid.appendChild(this.buildNoteCard(n)));
+    } else {
+      this.dom.pinnedGroup.hidden = true;
+    }
+
+    if (regular.length > 0) {
+      this.dom.regularGroup.hidden = false;
+      this.dom.regularGroupLabel.textContent = isArchive ? 'Archivadas' : (pinned.length > 0 ? 'Otras' : 'Notas');
+      regular.forEach(n => this.dom.regularGrid.appendChild(this.buildNoteCard(n)));
+    } else {
+      this.dom.regularGroup.hidden = true;
+    }
+  }
+
+  buildNoteCard(note) {
+    const card = document.createElement('article');
+    card.className = 'note-card';
+    card.setAttribute('data-color', normalizeNoteColor(note.color));
+    card.setAttribute('data-id', note.id);
+
+    const h3 = document.createElement('h3');
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'card-open';
+    openBtn.innerHTML = highlightMatchesHtml(note.title || 'Sin título', this.searchQuery);
+    openBtn.addEventListener('click', () => this.openNoteInEditor(note.id));
+    h3.appendChild(openBtn);
+    card.appendChild(h3);
+
+    const taskLines = [];
+    String(note.content || '').split('\n').forEach((line, idx) => {
+      const m = line.match(/^- \[([ xX])\] (.*)$/);
+      if (m) taskLines.push({ idx: taskLines.length, checked: m[1].toLowerCase() === 'x', text: m[2].trim() });
+    });
+
+    const content = document.createElement('div');
+    content.className = 'card-content';
+    if (taskLines.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'card-checklist';
+      taskLines.slice(0, 4).forEach(t => {
+        const row = document.createElement('div');
+        row.className = 'card-task-row';
+        const chk = document.createElement('button');
+        chk.type = 'button';
+        chk.className = `task-check ${t.checked ? 'checked' : ''}`;
+        chk.setAttribute('role', 'checkbox');
+        chk.setAttribute('aria-checked', String(t.checked));
+        chk.setAttribute('aria-label', t.text || 'Tarea');
+        chk.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+        chk.addEventListener('click', (e) => {
+          e.stopPropagation();
+          note.content = toggleTaskAtIndex(note.content, t.idx);
+          note.updatedAt = new Date().toISOString();
+          this.saveLocalCache();
+          firebaseSync.saveNote(note, this.getWorkspaceId());
+          this.renderSidebar();
+          this.renderCards();
+        });
+        const lbl = document.createElement('span');
+        lbl.className = `card-task-text ${t.checked ? 'checked' : ''}`;
+        lbl.innerHTML = highlightMatchesHtml(t.text, this.searchQuery);
+        row.appendChild(chk);
+        row.appendChild(lbl);
+        list.appendChild(row);
+      });
+      content.appendChild(list);
+      if (taskLines.length > 4) {
+        const more = document.createElement('span');
+        more.className = 'card-more';
+        more.textContent = `+${taskLines.length - 4} más`;
+        content.appendChild(more);
+      }
+    } else {
+      const p = document.createElement('p');
+      p.className = 'card-snippet';
+      p.innerHTML = highlightMatchesHtml(this.extractPlainSnippet(note.content) || 'Sin texto', this.searchQuery);
+      content.appendChild(p);
+    }
+    card.appendChild(content);
+
+    const footer = document.createElement('footer');
+    footer.className = 'card-footer';
+
+    if (note.tags && note.tags[0]) {
+      const tag = document.createElement('span');
+      tag.className = 'card-tag-pill';
+      tag.textContent = `#${note.tags[0]}`;
+      footer.appendChild(tag);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+
+    const colorBtn = document.createElement('button');
+    colorBtn.type = 'button';
+    colorBtn.className = 'card-icon-btn';
+    colorBtn.setAttribute('aria-label', 'Cambiar color');
+    colorBtn.setAttribute('title', 'Color');
+    colorBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>';
+    colorBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openColorPopover(colorBtn, note.id);
+    });
+
+    const archBtn = document.createElement('button');
+    archBtn.type = 'button';
+    archBtn.className = 'card-icon-btn';
+    archBtn.setAttribute('aria-label', note.isArchived ? 'Desarchivar' : 'Archivar');
+    archBtn.setAttribute('title', note.isArchived ? 'Desarchivar' : 'Archivar');
+    archBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"></polyline><rect x="1" y="3" width="22" height="5"></rect><line x1="10" y1="12" x2="14" y2="12"></line></svg>';
+    archBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleArchive(note.id);
+    });
+
+    if (!note.isArchived) {
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'card-icon-btn';
+      pinBtn.setAttribute('aria-label', note.isPinned ? 'Desfijar' : 'Fijar');
+      pinBtn.setAttribute('title', note.isPinned ? 'Desfijar' : 'Fijar');
+      pinBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.7" fill="${note.isPinned ? 'currentColor' : 'none'}" aria-hidden="true"><line x1="12" y1="17" x2="12" y2="22"></line><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a1 1 0 0 0 0-2H8a1 1 0 0 0 0 2h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z"></path></svg>`;
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.togglePin(note.id);
+      });
+      actions.appendChild(pinBtn);
+    }
+
+    actions.appendChild(colorBtn);
+    actions.appendChild(archBtn);
+    footer.appendChild(actions);
+    card.appendChild(footer);
+
+    card.addEventListener('contextmenu', (e) => this.openContextMenu(e, note.id));
+    return card;
+  }
+
+  extractPlainSnippet(markdown = '') {
+    return String(markdown || '')
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/<details>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi, '$1 — $2')
+      .replace(/<\/?[a-z][^>]*>/gi, '')
+      .replace(/!\[.*?\]\(.*?\)/g, '')
+      .replace(/^-\s*\[[ xX]\]\s*/gm, '')
+      .replace(/[#*`>\[\]]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+  }
+
+  openColorPopover(triggerBtn, noteId) {
+    const pop = this.dom.colorPopover;
+    this.colorTargetNoteId = noteId;
+    const note = this.notes.find(n => n.id === noteId);
+    this.syncSwatchGroup(this.dom.popoverSwatches, note?.color || 'graphite');
+
+    if (this.activeColorAnchorBtn && this.activeColorAnchorBtn !== triggerBtn) {
+      this.activeColorAnchorBtn.style.removeProperty('anchor-name');
+    }
+    this.activeColorAnchorBtn = triggerBtn;
+
+    const supportsAnchor = CSS.supports && CSS.supports('position-area: block-end');
+    if (supportsAnchor) {
+      triggerBtn.style.anchorName = '--color-anchor';
+    }
+
+    this.showPopover(pop);
+
+    if (!supportsAnchor) {
+      const r = triggerBtn.getBoundingClientRect();
+      const pw = pop.offsetWidth || 184;
+      const ph = pop.offsetHeight || 38;
+      const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw));
+      const top = r.bottom + ph + 8 <= window.innerHeight ? r.bottom + 8 : Math.max(8, r.top - ph - 8);
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    }
+  }
+
+  showPopover(el) {
+    if (!el) return;
+    if (typeof el.showPopover === 'function') {
+      try {
+        if (!el.matches(':popover-open')) el.showPopover();
+      } catch (e) {}
+    } else {
+      el.classList.add(':popover-open');
+    }
+  }
+
+  hidePopover(el) {
+    if (!el) return;
+    if (typeof el.hidePopover === 'function') {
+      try {
+        if (el.matches(':popover-open')) el.hidePopover();
+      } catch (e) {}
+    } else {
+      el.classList.remove(':popover-open');
+    }
+  }
+
+  setNoteColor(id, color) {
     const note = this.notes.find(n => n.id === id);
+    if (!note) return;
+    const norm = normalizeNoteColor(color);
+    note.color = norm;
+    note.updatedAt = new Date().toISOString();
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+
+    if (this.activeNoteId === id) {
+      this.dom.docContainer.setAttribute('data-color', norm);
+      this.syncSwatchGroup(this.dom.inspectorSwatches, norm);
+    }
+    this.renderSidebar();
+    if (this.currentView === 'cards') this.renderCards();
+  }
+
+  toggleArchive(id) {
+    const note = this.notes.find(n => n.id === id);
+    if (!note) return;
+    note.isArchived = !note.isArchived;
+    if (note.isArchived) {
+      note.isPinned = false;
+      note.pinned = false;
+    }
+    note.updatedAt = new Date().toISOString();
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.renderSidebar();
+    if (this.currentView === 'cards') this.renderCards();
+    if (this.currentView === 'editor' && this.activeNoteId === id) {
+      this.syncInspectorState(note);
+    }
+    this.showToast(note.isArchived ? 'Nota archivada' : 'Nota restaurada');
+  }
+
+  togglePin(id) {
+    const note = this.notes.find(n => n.id === id);
+    if (!note) return;
+    note.isPinned = !note.isPinned;
+    note.pinned = note.isPinned;
+    note.updatedAt = new Date().toISOString();
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.renderSidebar();
+    if (this.currentView === 'cards') this.renderCards();
+    if (this.currentView === 'editor' && this.activeNoteId === id) {
+      this.syncInspectorState(note);
+    }
+    this.showToast(note.isPinned ? 'Nota fijada' : 'Nota desfijada');
+  }
+
+  duplicateNote(id) {
+    const orig = this.notes.find(n => n.id === id);
+    if (!orig) return;
+    const dup = {
+      ...orig,
+      tags: Array.isArray(orig.tags) ? [...orig.tags] : [],
+      id: `note_${Date.now()}`,
+      title: `${orig.title || 'Sin título'} (copia)`,
+      isPinned: false,
+      pinned: false,
+      updatedAt: new Date().toISOString()
+    };
+    this.notes.unshift(dup);
+    this.saveLocalCache();
+    firebaseSync.saveNote(dup, this.getWorkspaceId());
+    this.renderSidebar();
+    if (this.currentView === 'cards') this.renderCards();
+    else this.openNoteInEditor(dup.id);
+    this.showToast('Nota duplicada');
+  }
+
+  openTodayNote() {
+    const meta = getTodayNoteMeta(new Date());
+    let note = this.notes.find(n => n.id === meta.id && !n.isDeleted);
+    if (!note) {
+      note = this.notes.find(n => n.id === meta.id);
+      if (note) {
+        note.isDeleted = false;
+        note.isArchived = false;
+        note.deletedAt = null;
+      } else {
+        note = {
+          id: meta.id,
+          title: meta.title,
+          type: 'journal',
+          color: 'graphite',
+          cover: null,
+          isPinned: false,
+          isArchived: false,
+          tags: [meta.tag],
+          content: '',
+          updatedAt: new Date().toISOString()
+        };
+        this.notes.unshift(note);
+      }
+      this.saveLocalCache();
+      firebaseSync.saveNote(note, this.getWorkspaceId());
+    } else if (note.isArchived) {
+      note.isArchived = false;
+      this.saveLocalCache();
+      firebaseSync.saveNote(note, this.getWorkspaceId());
+    }
+    this.sidebarScope = 'today';
+    this.selectedTag = null;
+    this.activeNoteId = note.id;
+    this.renderSidebar();
+    this.switchView('editor');
+    if (window.innerWidth <= 860) this.closeMobileSidebar();
+    this.dom.editorBody.focus();
+  }
+
+  createNewNote(initialTitle = 'Sin título', initialTag = null) {
+    const cleanTag = normalizeTag(initialTag || this.selectedTag || '');
+    const note = {
+      id: `note_${Date.now()}`,
+      title: initialTitle.trim() || 'Sin título',
+      type: 'idea',
+      color: 'graphite',
+      cover: null,
+      isPinned: false,
+      isArchived: false,
+      tags: cleanTag ? [cleanTag] : [],
+      content: '',
+      updatedAt: new Date().toISOString()
+    };
+    this.notes.unshift(note);
+    this.runRulesForNote('note_created', note);
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.sidebarScope = 'all';
+    this.activeNoteId = note.id;
+    this.renderSidebar();
+    this.switchView('editor');
+    if (window.innerWidth <= 860) this.closeMobileSidebar();
+
+    if (note.title === 'Sin título') {
+      this.dom.titleInput.focus();
+      const range = document.createRange();
+      range.selectNodeContents(this.dom.titleInput);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    } else {
+      this.dom.editorBody.focus();
+    }
+  }
+
+  selectNote(id) {
+    const note = this.notes.find(n => n.id === id && !n.isDeleted);
     if (!note) return;
 
     this.activeNoteId = id;
-    if (this.dom.titleInput) {
-      if (note.titleHtml) {
-        this.dom.titleInput.innerHTML = note.titleHtml;
-      } else {
-        this.dom.titleInput.innerHTML = note.title || '';
-      }
-      this.dom.titleInput.style.color = note.titleColor || '';
-    }
-    this.setEditorContent(note.content);
+    this.dom.emptyStage.hidden = true;
+    this.dom.docContainer.hidden = false;
 
-    // Actualizar portada
+    const color = normalizeNoteColor(note.color);
+    this.dom.docContainer.setAttribute('data-color', color);
+
+    const title = note.title || 'Sin título';
+    this.dom.breadcrumbRoot.textContent = note.isArchived ? 'Archivo' : 'Notas';
+    this.dom.breadcrumbActive.textContent = title;
+    this.dom.titleInput.textContent = title;
+    this.dom.docUpdatedLine.textContent = `Modificado ${new Date(note.updatedAt || Date.now()).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+
     this.renderCover(note.cover);
+    this.renderTags(note.tags || []);
+    this.setEditorContent(note.content || '');
+    this.undoStack.seed(note.id, { title: note.title, content: note.content });
+    this.syncUndoButtons();
+    this.syncInspectorState(note);
+    this.updateBacklinks();
+    this.renderNoteAttachments(id);
+    this.updateMiniGraph();
+    this.updateStats();
 
-    // Actualizar tipo de objeto e indicador
-    this.updateObjectTypeDisplay(note.type || 'idea');
-
-    // Actualizar color seleccionado
-    this.updateColorPicker(note.color || 'amber');
-
-    const date = new Date(note.updatedAt);
-    this.dom.dateDisplay.textContent = date.toLocaleDateString('es-ES', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit'
+    this.dom.notesList.querySelectorAll('.note-row').forEach(r => {
+      r.classList.toggle('selected', r.getAttribute('data-id') === id);
     });
+  }
 
-    this.renderTags(note.tags);
-    this.updateTelemetry();
-    this.renderRenderedPreview(note.content);
-
-    // Actualizar selección en la lista
-    const cards = this.dom.notesList.querySelectorAll('.note-card-compact');
-    cards.forEach(card => {
-      card.classList.toggle('selected', card.getAttribute('data-id') === id);
-    });
-
-    // Actualizar botón de fijar en la cabecera del editor
-    this.updateEditorPinButton(!!(note.isPinned || note.pinned));
-
-    if (window.innerWidth <= 900) {
-      this.dom.sidebar.classList.remove('open');
-    }
-
-    if (playSound) haptics.playSwitch();
+  syncInspectorState(note) {
+    if (!note) return;
+    this.syncSwatchGroup(this.dom.inspectorSwatches, note.color);
+    this.syncDrawerType(note.type || 'idea');
+    this.dom.inspStateLabel.textContent = note.isTemplate ? 'Plantilla' : (note.isArchived ? 'Archivada' : (note.isPinned ? 'Fijada' : 'Activa'));
+    this.dom.btnInspPin.textContent = note.isPinned ? 'Desfijar' : 'Fijar';
+    this.dom.btnInspArchive.textContent = note.isArchived ? 'Restaurar' : 'Archivar';
+    this.dom.inspStatusSelect.value = normalizeStatus(note.status);
+    this.dom.inspPrioritySelect.value = normalizePriority(note.priority);
+    this.dom.inspDueDateInput.value = normalizeDueDate(note.dueDate) || '';
   }
 
   onNoteChanged() {
@@ -1160,497 +1936,507 @@ Escribe libremente aquí tu primer apunte o pensamiento.`
     if (!note) return;
 
     note.content = this.getEditorContent();
-
-    if (this.dom.titleInput) {
-      let rawTitle = this.dom.titleInput.innerText ? this.dom.titleInput.innerText.replace(/\r?\n/g, ' ').trim() : '';
-      if (!rawTitle && note.content) {
-        const firstLine = note.content
-          .split('\n')
-          .map(l => l.replace(/^[#*>\-\s]+/, '').trim())
-          .find(l => l.length > 0 && !l.startsWith('!['));
-        if (firstLine) {
-          rawTitle = firstLine.slice(0, 65);
-        }
-      }
-      note.title = rawTitle || 'Nota sin título';
-      note.titleHtml = this.dom.titleInput.innerHTML;
-      note.titleColor = this.dom.titleInput.style.color || '';
-    } else {
-      note.title = 'Nota sin título';
+    let rawTitle = (this.dom.titleInput.innerText || '').replace(/\r?\n/g, ' ').trim();
+    if (!rawTitle && note.content) {
+      const firstLine = note.content
+        .split('\n')
+        .map(l => l.replace(/^[#*>\-\s]+/, '').trim())
+        .find(l => l.length > 0 && !l.startsWith('![') && !l.startsWith('```'));
+      if (firstLine) rawTitle = firstLine.slice(0, 65);
     }
+    note.title = rawTitle || 'Sin título';
     note.updatedAt = new Date().toISOString();
 
-    this.saveLocalNotes();
-    firebaseSync.saveNoteLive(note, this.getActiveWorkspaceId());
-    this.updateSidebarCard(note);
-    this.renderRenderedPreview(note.content);
-
-    // Mover inmediatamente la nota al inicio de su sección en el panel lateral (orden por modificación)
-    this.reorderCardToTop(note);
-
-    if (this.graph && this.currentView === 'graph') {
-      this.graph.setData(this.notes);
+    if (estimateNoteBytes(note) > MAX_NOTE_BYTES) {
+      this.showToast('Nota cerca del límite de 850 KB');
     }
+
+    this.scheduleHistorySnapshot(note);
+    this.scheduleUndoPush(note);
+    this.dom.breadcrumbActive.textContent = note.title;
+    this.dom.docUpdatedLine.textContent = `Modificado hoy, ${new Date(note.updatedAt).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}`;
+    this.saveLocalCache();
+    firebaseSync.saveNoteLive(note, this.getWorkspaceId());
+
+    const row = this.dom.notesList.querySelector(`.note-row[data-id="${CSS.escape(note.id)}"] .note-row-title`);
+    if (row) row.textContent = note.title;
+    this.updateStats();
+    this.updateBacklinks();
+    this.updateMiniGraph();
+
+    const openTasks = extractTasksAcrossNotes(this.getLiveNotes()).filter(t => !t.checked).length;
+    this.dom.countTasks.textContent = openTasks ? String(openTasks) : '';
   }
 
-  reorderCardToTop(note) {
+  scheduleUndoPush(note) {
     if (!note) return;
+    if (this.undoDebounce) clearTimeout(this.undoDebounce);
+    const snap = { id: note.id, title: note.title, content: note.content };
+    this.undoDebounce = setTimeout(() => {
+      this.undoStack.push(snap.id, snap);
+      this.syncUndoButtons();
+    }, 320);
+  }
 
-    // 1. Reordenar en el array this.notes
-    const idx = this.notes.findIndex(n => n.id === note.id);
-    if (idx > -1) {
-      this.notes.splice(idx, 1);
-      const isPinned = !!(note.isPinned || note.pinned);
-      if (isPinned) {
-        this.notes.unshift(note);
-      } else {
-        const firstRegularIdx = this.notes.findIndex(n => !n.isPinned && !n.pinned);
-        if (firstRegularIdx === -1) {
-          this.notes.push(note);
-        } else {
-          this.notes.splice(firstRegularIdx, 0, note);
-        }
-      }
-    }
+  syncUndoButtons() {
+    if (this.dom.btnUndo) this.dom.btnUndo.disabled = !this.activeNoteId || !this.undoStack.canUndo(this.activeNoteId);
+    if (this.dom.btnRedo) this.dom.btnRedo.disabled = !this.activeNoteId || !this.undoStack.canRedo(this.activeNoteId);
+  }
 
-    // 2. Mover el card en el DOM si no está ya en la primera posición de su grupo
-    const card = this.dom.notesList.querySelector(`.note-card-compact[data-id="${note.id}"]`);
-    if (!card) return;
+  performUndo() {
+    if (!this.activeNoteId) return;
+    const cur = this.notes.find(n => n.id === this.activeNoteId);
+    if (!cur) return;
+    this.undoStack.push(cur.id, { title: cur.title, content: cur.content });
+    const prev = this.undoStack.undo(cur.id);
+    if (!prev) return;
+    this.applyRestoredState(cur, prev);
+  }
 
-    // Actualizar etiqueta de fecha en la tarjeta
-    const dateSpan = card.querySelector('.note-card-header-row span[style*="font-mono"]');
-    if (dateSpan) dateSpan.textContent = 'Ahora';
+  performRedo() {
+    if (!this.activeNoteId) return;
+    const cur = this.notes.find(n => n.id === this.activeNoteId);
+    if (!cur) return;
+    const next = this.undoStack.redo(cur.id);
+    if (!next) return;
+    this.applyRestoredState(cur, next);
+  }
 
-    const isPinned = !!(note.isPinned || note.pinned);
-    const dividers = this.dom.notesList.querySelectorAll('.nav-sub-divider');
+  applyRestoredState(note, state) {
+    note.title = state.title || 'Sin título';
+    note.content = state.content || '';
+    note.updatedAt = new Date().toISOString();
+    this.dom.titleInput.textContent = note.title;
+    this.dom.breadcrumbActive.textContent = note.title;
+    this.setEditorContent(note.content);
+    this.saveLocalCache();
+    firebaseSync.saveNoteLive(note, this.getWorkspaceId());
+    this.renderSidebar();
+    this.updateStats();
+    this.updateBacklinks();
+    this.updateMiniGraph();
+    this.syncUndoButtons();
+  }
 
-    if (isPinned) {
-      const pinDivider = dividers[0];
-      if (pinDivider && pinDivider.nextElementSibling !== card) {
-        pinDivider.insertAdjacentElement('afterend', card);
-      }
-    } else {
-      let regDivider = null;
-      dividers.forEach(d => {
-        if (d.textContent.includes('Recientes')) regDivider = d;
+  renderGraphFilters() {
+    if (!this.dom.graphFilters) return;
+    const tree = buildNestedTagTree(this.getLiveNotes());
+    this.dom.graphFilters.innerHTML = '';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `graph-filter-chip ${!this.graphTagFilter ? 'active' : ''}`;
+    allBtn.textContent = 'Todas';
+    allBtn.addEventListener('click', () => {
+      this.graphTagFilter = null;
+      this.renderGraphFilters();
+      this.applyGraphFilter();
+    });
+    this.dom.graphFilters.appendChild(allBtn);
+
+    tree.slice(0, 12).forEach(item => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `graph-filter-chip ${this.graphTagFilter === item.path ? 'active' : ''}`;
+      b.textContent = `#${item.path}`;
+      b.addEventListener('click', () => {
+        this.graphTagFilter = this.graphTagFilter === item.path ? null : item.path;
+        this.renderGraphFilters();
+        this.applyGraphFilter();
       });
+      this.dom.graphFilters.appendChild(b);
+    });
+  }
 
-      if (regDivider) {
-        if (regDivider.nextElementSibling !== card) {
-          regDivider.insertAdjacentElement('afterend', card);
+  applyGraphFilter() {
+    if (!this.graph) return;
+    let list = this.getLiveNotes();
+    if (this.graphTagFilter) list = list.filter(n => noteMatchesTag(n, this.graphTagFilter));
+    this.graph.setData(list);
+  }
+
+  exportAllMarkdown() {
+    const md = buildMarkdownBundle(this.notes);
+    this.downloadBlob(md, 'text/markdown;charset=utf-8', `memora_${new Date().toISOString().slice(0, 10)}.md`);
+  }
+
+  scheduleHistorySnapshot(note) {
+    if (!note) return;
+    if (this.historyTimer) clearTimeout(this.historyTimer);
+    const snapCopy = { id: note.id, title: note.title, content: note.content };
+    const ws = this.getWorkspaceId();
+    this.historyTimer = setTimeout(() => {
+      try {
+        const key = getHistoryStorageKey(ws, snapCopy.id);
+        const existing = JSON.parse(localStorage.getItem(key) || '[]');
+        const next = pushHistorySnapshot(existing, snapCopy);
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch (e) {}
+    }, 1500);
+  }
+
+  openHistoryDialog() {
+    const note = this.notes.find(n => n.id === this.activeNoteId);
+    if (!note) return;
+    let snaps = [];
+    try {
+      snaps = JSON.parse(localStorage.getItem(getHistoryStorageKey(this.getWorkspaceId(), note.id)) || '[]');
+    } catch (e) {}
+
+    this.dom.historyList.innerHTML = '';
+    if (!Array.isArray(snaps) || snaps.length === 0) {
+      this.dom.historyEmpty.hidden = false;
+      this.dom.historyList.hidden = true;
+    } else {
+      this.dom.historyEmpty.hidden = true;
+      this.dom.historyList.hidden = false;
+      snaps.forEach(sn => {
+        const row = document.createElement('div');
+        row.className = 'trash-row';
+        const d = sn.ts
+          ? new Date(sn.ts).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+          : '';
+        const preview = this.extractPlainSnippet(sn.content) || 'Sin texto';
+        row.innerHTML = `
+          <div class="trash-info">
+            <div class="trash-title">${this.escapeHtml(sn.title || 'Sin título')}</div>
+            <div class="trash-date">${this.escapeHtml(d)}</div>
+            <div class="history-snippet">${this.escapeHtml(preview)}</div>
+          </div>
+          <button type="button" class="btn-outline" data-act="restore-ver">Restaurar</button>
+        `;
+        row.querySelector('[data-act="restore-ver"]').addEventListener('click', async () => {
+          const ok = await this.showConfirm('Restaurar versión', `Se reemplazará el contenido actual por la copia del ${d}.`, 'Restaurar');
+          if (!ok) return;
+          note.title = sn.title || note.title;
+          note.content = sn.content || '';
+          note.updatedAt = new Date().toISOString();
+          this.saveLocalCache();
+          firebaseSync.saveNote(note, this.getWorkspaceId());
+          this.dom.historyDialog.close();
+          this.selectNote(note.id);
+          this.renderSidebar();
+          this.showToast('Versión restaurada');
+        });
+        this.dom.historyList.appendChild(row);
+      });
+    }
+    if (!this.dom.historyDialog.open) this.dom.historyDialog.showModal();
+  }
+
+  async deleteAccountAndData() {
+    const label = this.currentUser
+      ? 'Se eliminarán todas tus notas sincronizadas, copias locales y tu cuenta de acceso.'
+      : 'Se borrarán todas tus notas e historial guardados en este navegador.';
+    const ok = await this.showConfirm('Eliminar cuenta y datos', label, 'Eliminar todo');
+    if (!ok) return;
+
+    const ws = this.getWorkspaceId();
+    const res = await firebaseSync.deleteAllUserData(ws);
+
+    try {
+      const prefixes = [
+        buildStorageKey(ws),
+        getLastSyncKey(ws),
+        ws !== DEFAULT_WORKSPACE_ID ? `memora_hist_user_${ws}_` : 'memora_hist_guest_'
+      ];
+      Object.keys(localStorage).forEach(k => {
+        if (k === prefixes[0] || k === prefixes[1] || k.startsWith(prefixes[2])) {
+          localStorage.removeItem(k);
         }
-      } else {
-        if (this.dom.notesList.firstElementChild !== card) {
-          this.dom.notesList.prepend(card);
-        }
-      }
+      });
+    } catch (e) {}
+
+    this.dom.settingsDialog.close();
+    this.notes = [];
+    this.activeNoteId = null;
+    this.currentUser = null;
+    this.updateAuthUI(null);
+    this.renderAll();
+
+    if (res?.needsReauth) {
+      this.showToast('Notas borradas. Inicia sesión de nuevo para borrar la cuenta.');
+    } else {
+      this.showToast('Datos eliminados');
     }
   }
 
-  // Cover Banners (Craft style)
   renderCover(cover) {
     if (!cover) {
-      this.dom.coverContainer.classList.remove('active');
-      this.dom.coverContainer.style.backgroundImage = 'none';
+      this.dom.coverBanner.hidden = true;
+      this.dom.coverBanner.style.backgroundImage = '';
       return;
     }
-    this.dom.coverContainer.classList.add('active');
-    this.dom.coverContainer.style.backgroundImage = cover.startsWith('http') || cover.startsWith('data:')
-      ? `url('${cover}')`
+    const safeCover = sanitizeUrl(cover);
+    this.dom.coverBanner.hidden = false;
+    this.dom.coverBanner.style.backgroundImage = safeCover
+      ? `url('${safeCover.replace(/'/g, '%27')}')`
       : cover;
   }
 
   toggleCover() {
     const note = this.notes.find(n => n.id === this.activeNoteId);
     if (!note) return;
-    if (note.cover) {
-      this.removeCover();
-    } else {
-      const rndGradient = DEFAULT_COVERS[Math.floor(Math.random() * DEFAULT_COVERS.length)];
-      note.cover = rndGradient;
-      this.renderCover(note.cover);
-      this.onNoteChanged();
-      haptics.playTap();
-      this.showToast('Portada aplicada');
-    }
-  }
-
-  changeCoverPrompt() {
-    const url = prompt('Introduce la URL de una imagen para la portada (o déjalo vacío para un gradiente):');
-    const note = this.notes.find(n => n.id === this.activeNoteId);
-    if (!note) return;
-
-    if (url && url.trim()) {
-      note.cover = url.trim();
-    } else {
-      note.cover = DEFAULT_COVERS[Math.floor(Math.random() * DEFAULT_COVERS.length)];
-    }
+    note.cover = note.cover ? null : COVERS[Math.floor(Math.random() * COVERS.length)];
     this.renderCover(note.cover);
     this.onNoteChanged();
-    haptics.playTap();
   }
 
-  removeCover() {
+  async changeCover() {
     const note = this.notes.find(n => n.id === this.activeNoteId);
     if (!note) return;
-    note.cover = null;
-    this.renderCover(null);
+    const url = await this.showInputDialog('Portada', 'https://... (vacío para tono neutro)', '');
+    if (url === null) return;
+    note.cover = /^https?:\/\//i.test(url) ? url : COVERS[Math.floor(Math.random() * COVERS.length)];
+    this.renderCover(note.cover);
     this.onNoteChanged();
-    haptics.playTap();
-    this.showToast('Portada eliminada');
   }
 
-  // Object Types (Capacities style)
-  cycleObjectType() {
-    const note = this.notes.find(n => n.id === this.activeNoteId);
-    if (!note) return;
-
-    const types = Object.keys(OBJECT_TYPES);
-    const currIdx = types.indexOf(note.type || 'idea');
-    const nextType = types[(currIdx + 1) % types.length];
-
-    note.type = nextType;
-    this.updateObjectTypeDisplay(nextType);
-    this.onNoteChanged();
-    this.renderNoteList();
-    this.showToast(`Tipo de nota: ${OBJECT_TYPES[nextType].label}`);
-  }
-
-  updateObjectTypeDisplay(type) {
-    const meta = OBJECT_TYPES[type] || OBJECT_TYPES.idea;
-    if (this.dom.objTypePicker) {
-      this.dom.objTypePicker.innerHTML = `<span>${meta.icon}</span><span>${meta.label}</span>`;
-    }
-  }
-
-  // Color-coding (Supernotes style)
-  setNoteColor(color) {
-    const note = this.notes.find(n => n.id === this.activeNoteId);
-    if (!note) return;
-    note.color = color;
-    this.updateColorPicker(color);
-    this.onNoteChanged();
-    this.renderNoteList();
-    haptics.playTap();
-  }
-
-  updateColorPicker(color) {
-    this.dom.colorPickerGroup?.querySelectorAll('.color-dot-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-color') === color);
-    });
-  }
-
-  // Image Processing & Inserción
-  setupDragAndDrop() {
-    const viewport = document.getElementById('editorViewport');
-    if (!viewport) return;
-
-    ['dragenter', 'dragover'].forEach(name => {
-      viewport.addEventListener(name, (e) => {
-        e.preventDefault();
-        viewport.style.background = 'var(--bg-hover)';
+  renderTags(tags = []) {
+    this.dom.tagsContainer.innerHTML = '';
+    tags.forEach((tag, idx) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'tag-chip';
+      chip.setAttribute('aria-label', `Quitar etiqueta ${tag}`);
+      chip.textContent = `#${tag} ×`;
+      chip.addEventListener('click', () => {
+        const note = this.notes.find(n => n.id === this.activeNoteId);
+        if (!note) return;
+        note.tags.splice(idx, 1);
+        this.renderTags(note.tags);
+        this.onNoteChanged();
+        this.renderSidebar();
       });
-    });
-
-    ['dragleave', 'drop'].forEach(name => {
-      viewport.addEventListener(name, (e) => {
-        e.preventDefault();
-        viewport.style.background = 'transparent';
-      });
-    });
-
-    viewport.addEventListener('drop', (e) => {
-      const files = e.dataTransfer.files;
-      if (files && files.length > 0) {
-        const file = files[0];
-        if (file.type.startsWith('image/')) {
-          this.processAndInsertImage(file);
-        }
-      }
+      this.dom.tagsContainer.appendChild(chip);
     });
   }
 
-  createLinkElement(url, label = '') {
-    let cleanUrl = (url || '').trim();
-    let trailing = '';
-    const m = cleanUrl.match(/([.,:;!?]+)$/);
-    if (m) {
-      trailing = m[1];
-      cleanUrl = cleanUrl.slice(0, -trailing.length);
-    }
-    const display = label || cleanUrl;
-
-    const linkElem = document.createElement('a');
-    linkElem.className = 'editor-link';
-    linkElem.href = cleanUrl;
-    linkElem.target = '_blank';
-    linkElem.rel = 'noopener noreferrer';
-    linkElem.contentEditable = 'false';
-    linkElem.title = `Abrir: ${cleanUrl}`;
-    linkElem.innerHTML = `<span>${this.escapeHtml(display)}</span><svg class="link-ext-icon" viewBox="0 0 24 24" width="10" height="10" stroke="currentColor" stroke-width="2" fill="none"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>`;
-
-    return { element: linkElem, trailing, cleanUrl };
-  }
-
-  parseInlineFragment(text) {
-    const frag = document.createDocumentFragment();
-    const urlRegex = /(https?:\/\/[^\s<>"'\(\)]+)/gi;
-    let lastIdx = 0;
-    let match;
-
-    while ((match = urlRegex.exec(text)) !== null) {
-      const matchIdx = match.index;
-      if (matchIdx > lastIdx) {
-        frag.appendChild(document.createTextNode(text.slice(lastIdx, matchIdx)));
-      }
-      const rawUrl = match[1];
-      const { element: linkElem, trailing } = this.createLinkElement(rawUrl);
-      frag.appendChild(linkElem);
-      if (trailing) {
-        frag.appendChild(document.createTextNode(trailing));
-      }
-      lastIdx = matchIdx + rawUrl.length;
-    }
-
-    if (lastIdx < text.length) {
-      frag.appendChild(document.createTextNode(text.slice(lastIdx)));
-    }
-    return frag;
-  }
-
-  autolinkEditorBody() {
-    if (!this.dom.editorBody) return;
-    const walker = document.createTreeWalker(
-      this.dom.editorBody,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode(node) {
-          if (!node.textContent || !/https?:\/\//i.test(node.textContent)) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          if (node.parentElement && (node.parentElement.closest('a') || node.parentElement.closest('pre') || node.parentElement.closest('code'))) {
-            return NodeFilter.FILTER_REJECT;
-          }
-          return NodeFilter.FILTER_ACCEPT;
-        }
-      }
-    );
-
-    const textNodes = [];
-    while (walker.nextNode()) {
-      textNodes.push(walker.currentNode);
-    }
-
-    let modified = false;
-    for (const node of textNodes) {
-      const text = node.textContent;
-      if (!/https?:\/\/[^\s<>"'\(\)]+/i.test(text)) continue;
-      const frag = this.parseInlineFragment(text);
-      if (node.parentNode) {
-        node.parentNode.replaceChild(frag, node);
-        modified = true;
-      }
-    }
-
-    if (modified) {
+  async promptAddTag() {
+    const note = this.notes.find(n => n.id === this.activeNoteId);
+    if (!note) return;
+    const raw = await this.showInputDialog('Etiqueta', 'trabajo/backend', '', 'Agregar');
+    const tag = normalizeTag(raw || '');
+    if (!tag) return;
+    if (!Array.isArray(note.tags)) note.tags = [];
+    if (!note.tags.includes(tag)) {
+      note.tags.push(tag);
+      this.renderTags(note.tags);
       this.onNoteChanged();
-      this.updateTelemetry();
+      this.renderSidebar();
     }
   }
 
-  handlePasteImage(e) {
-    const items = (e.clipboardData || e.originalEvent?.clipboardData)?.items;
-    if (items) {
-      for (let item of items) {
-        if (item.type && item.type.startsWith('image/')) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) {
-            this.processAndInsertImage(file);
-          }
-          return;
-        }
-      }
-    }
+  setNoteType(type) {
+    const note = this.notes.find(n => n.id === this.activeNoteId);
+    if (!note || !TYPE_LABELS[type]) return;
+    note.type = type;
+    this.syncDrawerType(type);
+    this.onNoteChanged();
+  }
 
-    // Interceptar si se pega texto con imágenes markdown o Base64
-    const pastedText = e.clipboardData?.getData('text/plain');
-    if (pastedText && (pastedText.includes('data:image/') || /!\[.*?\]\(.*?\)/.test(pastedText))) {
-      e.preventDefault();
-      this.insertMarkdownFragment(pastedText);
+  syncDrawerType(type) {
+    this.dom.drawerTypeRow?.querySelectorAll('.seg-btn').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-type') === type);
+    });
+  }
+
+  updateBacklinks() {
+    const active = this.notes.find(n => n.id === this.activeNoteId);
+    const links = findBacklinks(active, this.notes);
+
+    this.dom.backlinksList.innerHTML = '';
+    this.dom.backlinksSection.hidden = links.length === 0;
+    this.dom.inspBacklinks.innerHTML = '';
+
+    if (links.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'insp-empty';
+      p.textContent = 'Sin menciones';
+      this.dom.inspBacklinks.appendChild(p);
       return;
     }
 
-    // Soporte para pegar URLs o texto con URLs como enlaces interactivos
-    if (pastedText && /https?:\/\/[^\s]+/i.test(pastedText)) {
-      const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && this.dom.editorBody.contains(sel.getRangeAt(0).commonAncestorContainer)) {
-        e.preventDefault();
-        const trimmed = pastedText.trim();
-        const range = sel.getRangeAt(0);
+    links.forEach(src => {
+      const dateStr = new Date(src.updatedAt || Date.now()).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+      const b1 = document.createElement('button');
+      b1.type = 'button';
+      b1.className = 'backlink-item';
+      b1.innerHTML = `<span>${this.escapeHtml(src.title || 'Sin título')}</span><span class="menu-hint">${this.escapeHtml(dateStr)}</span>`;
+      b1.addEventListener('click', () => this.openNoteInEditor(src.id));
+      this.dom.backlinksList.appendChild(b1);
 
-        // Caso A: Se pega exactamente una URL y el usuario tiene texto seleccionado -> enlazar el texto seleccionado
-        if (/^https?:\/\/[^\s]+$/i.test(trimmed) && !sel.isCollapsed) {
-          const selectedText = sel.toString().trim();
-          const { element: linkElem } = this.createLinkElement(trimmed, selectedText);
-          range.deleteContents();
-          range.insertNode(linkElem);
-          const space = document.createTextNode('\u00A0');
-          linkElem.parentNode.insertBefore(space, linkElem.nextSibling);
-          range.setStartAfter(space);
-          range.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(range);
-          this.onNoteChanged();
-          this.updateTelemetry();
-          return;
-        }
+      const b2 = document.createElement('button');
+      b2.type = 'button';
+      b2.className = 'insp-link-row';
+      b2.textContent = src.title || 'Sin título';
+      b2.addEventListener('click', () => this.openNoteInEditor(src.id));
+      this.dom.inspBacklinks.appendChild(b2);
+    });
+  }
 
-        // Caso B: Se pega una URL o múltiples URLs / texto con URLs
-        range.deleteContents();
-        const frag = document.createDocumentFragment();
-        const lines = pastedText.split(/\r?\n/);
-        lines.forEach((line, idx) => {
-          if (idx > 0) {
-            frag.appendChild(document.createElement('br'));
-          }
-          if (line) {
-            frag.appendChild(this.parseInlineFragment(line));
-          }
-        });
+  updateMiniGraph() {
+    if (!this.miniGraph || !this.inspectorOpen || this.currentView !== 'editor') return;
+    if (!this.activeNoteId) {
+      this.miniGraph.setData([], null);
+      return;
+    }
+    const subset = getLocalGraphSubset(this.activeNoteId, this.notes);
+    this.miniGraph.setData(subset, this.activeNoteId);
+  }
 
-        const space = document.createTextNode('\u00A0');
-        frag.appendChild(space);
+  updateStats() {
+    const note = this.notes.find(n => n.id === this.activeNoteId);
+    const text = note ? String(note.content || '') : '';
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    this.dom.statWords.textContent = String(words);
+    this.dom.statRead.textContent = `${Math.max(1, Math.ceil(words / 200))} min`;
+  }
 
-        range.insertNode(frag);
-        range.setStartAfter(space);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
+  /* Inspector derecho plegable (cerrado por defecto) */
+  restoreInspector() {
+    const saved = localStorage.getItem(INSPECTOR_OPEN_KEY) === 'true';
+    this.inspectorOpen = window.innerWidth > 1080 ? saved : false;
+    this.updateInspectorVisibility();
+  }
 
-        this.onNoteChanged();
-        this.updateTelemetry();
-        return;
-      }
+  toggleInspector() {
+    this.inspectorOpen = !this.inspectorOpen;
+    if (window.innerWidth > 1080) {
+      localStorage.setItem(INSPECTOR_OPEN_KEY, String(this.inspectorOpen));
+    }
+    this.updateInspectorVisibility();
+    if (this.inspectorOpen) {
+      setTimeout(() => this.updateMiniGraph(), 200);
     }
   }
 
-  createImageCardElement(src, alt = 'Imagen') {
-    const card = document.createElement('figure');
-    card.className = 'note-image-card';
-    card.setAttribute('contenteditable', 'false');
+  updateInspectorVisibility() {
+    const show = this.inspectorOpen && this.currentView === 'editor';
+    this.dom.appShell.classList.toggle('inspector-open', show);
+    this.dom.btnToggleInspector.setAttribute('aria-expanded', String(show));
+    this.dom.inspectorPanel.setAttribute('aria-hidden', String(!show));
+    this.dom.inspectorPanel.toggleAttribute('inert', !show);
+    this.dom.inspectorBackdrop.hidden = !(show && window.innerWidth <= 1080);
+  }
 
+  /* Vista Tareas */
+  renderTasksView() {
+    const live = this.getLiveNotes();
+    renderTasksProgressStrip(this.dom.tasksProgressStrip, live, () => this.switchView('progress'));
+    const allTasks = extractTasksAcrossNotes(live);
+    const visible = this.showCompletedTasks ? allTasks : allTasks.filter(t => !t.checked);
+    this.dom.tasksList.innerHTML = '';
+
+    if (visible.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'empty-label';
+      p.textContent = 'Sin tareas pendientes.';
+      this.dom.tasksList.appendChild(p);
+      return;
+    }
+
+    visible.forEach(task => {
+      const row = document.createElement('div');
+      row.className = 'global-task-row';
+      row.innerHTML = `
+        <button type="button" class="task-check ${task.checked ? 'checked' : ''}" role="checkbox" aria-checked="${task.checked}" aria-label="${this.escapeHtml(task.text)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </button>
+        <div class="global-task-body">
+          <div class="global-task-text ${task.checked ? 'checked' : ''}">${this.escapeHtml(task.text)}</div>
+          <button type="button" class="global-task-source">${this.escapeHtml(task.noteTitle)}</button>
+        </div>
+      `;
+
+      row.querySelector('.task-check').addEventListener('click', () => {
+        const note = this.notes.find(n => n.id === task.noteId);
+        if (!note) return;
+        note.content = toggleTaskAtIndex(note.content, task.taskIndex);
+        this.runRulesForNote('all_tasks_done', note);
+        note.updatedAt = new Date().toISOString();
+        this.saveLocalCache();
+        firebaseSync.saveNote(note, this.getWorkspaceId());
+        if (this.activeNoteId === note.id) this.setEditorContent(note.content);
+        this.renderSidebar();
+        this.renderTasksView();
+      });
+
+      row.querySelector('.global-task-source').addEventListener('click', () => {
+        this.sidebarScope = 'all';
+        this.openNoteInEditor(task.noteId);
+      });
+
+      this.dom.tasksList.appendChild(row);
+    });
+  }
+
+  /* Editor y serialización Markdown */
+  createCodeBlock(codeText = '', lang = '') {
+    const box = document.createElement('div');
+    box.className = 'code-block';
+    if (lang) box.setAttribute('data-lang', lang);
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    head.contentEditable = 'false';
+    head.textContent = lang || 'Código';
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = codeText;
+    pre.appendChild(code);
+    box.appendChild(head);
+    box.appendChild(pre);
+    return box;
+  }
+
+  createToggleBlock(title = '', body = '') {
+    const details = document.createElement('details');
+    details.className = 'toggle-block';
+    details.open = true;
+    const summary = document.createElement('summary');
+    summary.innerHTML = `<span class="toggle-caret" contenteditable="false">▸</span><span class="toggle-title" data-placeholder="Desplegable...">${this.escapeHtml(title)}</span>`;
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'toggle-body';
+    bodyEl.innerHTML = body ? this.inlineToHTML(body) : '<br>';
+    details.appendChild(summary);
+    details.appendChild(bodyEl);
+    return details;
+  }
+
+  createImageFigure(src, alt = 'Imagen') {
+    const safeSrc = sanitizeUrl(src);
+    const fig = document.createElement('figure');
+    fig.className = 'note-image';
+    fig.contentEditable = 'false';
     const img = document.createElement('img');
-    img.src = src;
+    img.src = safeSrc;
     img.alt = alt;
     img.loading = 'lazy';
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn-remove-img';
-    btn.title = 'Eliminar imagen';
-    btn.setAttribute('aria-label', 'Eliminar imagen');
-    btn.innerHTML = '✕';
-    btn.addEventListener('click', (e) => {
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'img-remove';
+    rm.setAttribute('aria-label', 'Quitar imagen');
+    rm.textContent = '×';
+    rm.addEventListener('click', (e) => {
       e.stopPropagation();
-      e.preventDefault();
-      card.remove();
+      fig.remove();
       this.onNoteChanged();
-      this.updateTelemetry();
-      this.showToast('Imagen eliminada');
     });
-
-    card.appendChild(img);
-    card.appendChild(btn);
-    return card;
+    fig.appendChild(img);
+    fig.appendChild(rm);
+    return fig;
   }
 
-  insertNodeAtCursor(node) {
-    const sel = window.getSelection();
-    let inserted = false;
-    if (sel && sel.rangeCount > 0) {
-      const range = sel.getRangeAt(0);
-      if (this.dom.editorBody.contains(range.commonAncestorContainer)) {
-        range.collapse(false);
-        range.insertNode(node);
-        const br = document.createElement('br');
-        node.parentNode.insertBefore(br, node.nextSibling);
-        range.setStartAfter(br);
-        range.setEndAfter(br);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        inserted = true;
-      }
-    }
-
-    if (!inserted) {
-      this.dom.editorBody.appendChild(node);
-      this.dom.editorBody.appendChild(document.createElement('br'));
-    }
-  }
-
-  insertMarkdownFragment(text) {
-    const regex = /(!\[.*?\]\((?:data:image\/[^\)]+|https?:\/\/[^\s\)]+)\)|data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s_-]+)/g;
-    const parts = text.split(regex);
-    const fragment = document.createDocumentFragment();
-
-    parts.forEach(part => {
-      if (!part) return;
-      const mdMatch = part.match(/!\[(.*?)\]\((.*?)\)/);
-      const isRawBase64 = part.trim().startsWith('data:image/');
-
-      if (mdMatch) {
-        const card = this.createImageCardElement(mdMatch[2], mdMatch[1] || 'Imagen');
-        fragment.appendChild(card);
-        fragment.appendChild(document.createElement('br'));
-      } else if (isRawBase64) {
-        const card = this.createImageCardElement(part.trim(), 'Imagen');
-        fragment.appendChild(card);
-        fragment.appendChild(document.createElement('br'));
-      } else {
-        const lines = part.split('\n');
-        lines.forEach((line, idx) => {
-          if (idx > 0) fragment.appendChild(document.createElement('br'));
-          if (line) fragment.appendChild(this.parseInlineFragment(line));
-        });
-      }
-    });
-
-    this.insertNodeAtCursor(fragment);
-    this.onNoteChanged();
-    this.updateTelemetry();
-  }
-
-  processAndInsertImage(file) {
-    const reader = new FileReader();
-    reader.onload = (readerEvent) => {
-      const img = new Image();
-      img.onload = () => {
-        // Redimensionar para optimización y persistencia ligera
-        const canvas = document.createElement('canvas');
-        const maxW = 1200;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxW) {
-          h = Math.round((h * maxW) / w);
-          w = maxW;
-        }
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-
-        // Crear la tarjeta visual sin caracteres de texto
-        const card = this.createImageCardElement(dataUrl, 'Imagen');
-        this.insertNodeAtCursor(card);
-        this.onNoteChanged();
-        this.updateTelemetry();
-        this.showToast('Imagen agregada con éxito');
-      };
-      img.src = readerEvent.target.result;
-    };
-    reader.readAsDataURL(file);
+  createTaskItem(text = '', checked = false) {
+    const row = document.createElement('div');
+    row.className = 'task-item';
+    row.innerHTML = `
+      <span class="task-check ${checked ? 'checked' : ''}" contenteditable="false" role="checkbox" aria-checked="${checked}" tabindex="0">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+      </span>
+      <span class="task-text ${checked ? 'checked' : ''}" data-placeholder="Tarea...">${text ? this.inlineToHTML(text) : ''}</span>
+    `;
+    return row;
   }
 
   setEditorContent(markdown = '') {
@@ -1662,1309 +2448,694 @@ Escribe libremente aquí tu primer apunte o pensamiento.`
       return;
     }
 
-    // Detectar imágenes markdown o URLs Base64 directas
-    const regex = /(!\[.*?\]\((?:data:image\/[^\)]+|https?:\/\/[^\s\)]+)\)|data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s_-]+)/g;
-    const parts = markdown.split(regex);
-
-    parts.forEach(part => {
-      if (!part) return;
-      const mdMatch = part.match(/!\[(.*?)\]\((.*?)\)/);
-      const isRawBase64 = part.trim().startsWith('data:image/');
-
-      if (mdMatch) {
-        const card = this.createImageCardElement(mdMatch[2], mdMatch[1] || 'Imagen');
-        this.dom.editorBody.appendChild(card);
+    const parts = String(markdown).split(/(```[^\n]*\n[\s\S]*?```|<details>[\s\S]*?<\/details>)/g);
+    parts.forEach(chunk => {
+      if (!chunk) return;
+      const codeMatch = chunk.match(/^```([^\n]*)\n([\s\S]*?)```$/);
+      if (codeMatch) {
+        this.dom.editorBody.appendChild(this.createCodeBlock(codeMatch[2].replace(/\n$/, ''), codeMatch[1].trim()));
         return;
       }
-      if (isRawBase64) {
-        const card = this.createImageCardElement(part.trim(), 'Imagen');
-        this.dom.editorBody.appendChild(card);
+      const toggleMatch = chunk.match(/^<details>\s*<summary>([\s\S]*?)<\/summary>\s*([\s\S]*?)<\/details>$/);
+      if (toggleMatch) {
+        this.dom.editorBody.appendChild(this.createToggleBlock(toggleMatch[1].trim(), toggleMatch[2].trim()));
         return;
       }
 
-      // Procesar bloques de texto y encabezados por líneas
-      const lines = part.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-
-        // Encabezados H1, H2, H3 (con soporte para limpiar asteriscos accidentales)
-        const headingMatch = line.match(/^(\*{1,2})?\s*(#{1,3})\s+(.*?)(\*{1,2})?$/);
-        if (headingMatch && !line.startsWith('>')) {
-          const level = headingMatch[2].length;
-          const h = document.createElement(`h${level}`);
-          h.className = `editor-h${level}`;
-          h.innerHTML = this.inlineMarkdownToHTML(headingMatch[3].trim());
-          this.dom.editorBody.appendChild(h);
-        } else if (line.trim() === '---' || line.trim() === '***') {
-          const hr = document.createElement('hr');
-          hr.className = 'editor-divider';
-          this.dom.editorBody.appendChild(hr);
-        } else if (/^-\s\[([ x])\]\s(.*)/.test(line)) {
-          const m = line.match(/^-\s\[([ x])\]\s(.*)/);
-          const isChecked = m[1].toLowerCase() === 'x';
-          const taskItem = document.createElement('div');
-          taskItem.className = 'task-item';
-          taskItem.innerHTML = `
-            <div class="task-checkbox ${isChecked ? 'checked' : ''}" contenteditable="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            </div>
-            <span class="task-text ${isChecked ? 'checked' : ''}">${this.inlineMarkdownToHTML(m[2])}</span>
-          `;
-          this.dom.editorBody.appendChild(taskItem);
-        } else if (line.startsWith('> [!') || line.startsWith('> ')) {
-          let calloutText = line.replace(/^>\s?(\[!.*?\])?\s?/, '');
-          let header = 'IDEA';
-          const matchHeader = line.match(/^>\s*\[!(.*?)\]/);
-          if (matchHeader) header = matchHeader[1];
-
-          while (i + 1 < lines.length && lines[i + 1].startsWith('>')) {
-            i++;
-            calloutText += ' ' + lines[i].replace(/^>\s?/, '');
-          }
-
-          const callout = document.createElement('div');
-          callout.className = 'editorial-callout';
-          callout.innerHTML = `
-            <div class="callout-header" contenteditable="false">${header}</div>
-            <p>${this.inlineMarkdownToHTML(calloutText)}</p>
-          `;
-          this.dom.editorBody.appendChild(callout);
-        } else if (line.trim()) {
-          const p = document.createElement('p');
-          p.innerHTML = this.inlineMarkdownToHTML(line);
-          this.dom.editorBody.appendChild(p);
-        } else {
-          const br = document.createElement('p');
-          br.innerHTML = '<br>';
-          this.dom.editorBody.appendChild(br);
+      const imgSplit = chunk.split(/(!\[.*?\]\((?:data:image\/[^\)]+|https?:\/\/[^\s\)]+)\))/g);
+      imgSplit.forEach(part => {
+        if (!part) return;
+        const im = part.match(/^!\[(.*?)\]\((.*?)\)$/);
+        if (im) {
+          this.dom.editorBody.appendChild(this.createImageFigure(im[2], im[1] || 'Imagen'));
+          return;
         }
-      }
+        const lines = part.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const hm = line.match(/^(#{1,3})\s+(.*)$/);
+          if (hm) {
+            const h = document.createElement(`h${hm[1].length}`);
+            h.innerHTML = this.inlineToHTML(hm[2]);
+            this.dom.editorBody.appendChild(h);
+          } else if (line.trim() === '---') {
+            this.dom.editorBody.appendChild(document.createElement('hr'));
+          } else if (/^-\s\[([ xX])\]\s(.*)$/.test(line)) {
+            const m = line.match(/^-\s\[([ xX])\]\s(.*)$/);
+            this.dom.editorBody.appendChild(this.createTaskItem(m[2], m[1].toLowerCase() === 'x'));
+          } else if (line.startsWith('> ')) {
+            let label = 'NOTA';
+            let txt = line.replace(/^>\s?/, '');
+            const lh = txt.match(/^\[!(.*?)\]\s?(.*)$/);
+            if (lh) { label = lh[1]; txt = lh[2]; }
+            while (i + 1 < lines.length && lines[i + 1].startsWith('> ')) {
+              i += 1;
+              txt += (txt ? ' ' : '') + lines[i].replace(/^>\s?/, '');
+            }
+            const c = document.createElement('div');
+            c.className = 'callout-block';
+            c.innerHTML = `<div class="callout-label" contenteditable="false">${this.escapeHtml(label)}</div><p>${this.inlineToHTML(txt)}</p>`;
+            this.dom.editorBody.appendChild(c);
+          } else if (line.trim()) {
+            const p = document.createElement('p');
+            p.innerHTML = this.inlineToHTML(line);
+            this.dom.editorBody.appendChild(p);
+          } else {
+            const p = document.createElement('p');
+            p.innerHTML = '<br>';
+            this.dom.editorBody.appendChild(p);
+          }
+        }
+      });
     });
 
-    this.attachCheckboxListeners();
-    this.autolinkEditorBody();
+    this.attachTaskListeners();
   }
 
-  inlineMarkdownToHTML(text) {
-    if (!text) return '';
-    // 1. Proteger spans de color existentes
-    const colorPlaceholders = [];
-    let safe = text.replace(/<span\s+style="color:\s*([^"]+)">([\s\S]*?)<\/span>/gi, (m, color, inner) => {
-      const idx = colorPlaceholders.length;
-      colorPlaceholders.push({ color, inner });
-      return `___COLOR_TOKEN_${idx}___`;
-    });
-
+  inlineToHTML(text = '') {
+    let safe = this.escapeHtml(text);
     safe = safe
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.*?)\*/g, '<em>$1</em>')
       .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\[\[(.*?)\]\]/g, (match, title) => {
-        const clean = title.trim();
-        return `<a class="wiki-link" data-title="${clean}" contenteditable="false"><svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg><span>${clean}</span></a>`;
-      });
+      .replace(/\[\[(.*?)\]\]/g, (m, t) => `<a class="wiki-link" data-title="${t.trim()}" contenteditable="false">${t.trim()}</a>`);
 
-    // 2. Tokenizar enlaces para evitar dobles transformaciones o colisiones
-    const linkTokens = [];
-
-    // [label](url)
-    safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, (match, label, url) => {
-      const idx = linkTokens.length;
-      const { element } = this.createLinkElement(url, label);
-      linkTokens.push(element.outerHTML);
-      return `___LINK_TOKEN_${idx}___`;
+    const tokens = [];
+    safe = safe.replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, (m, lbl, url) => {
+      const clean = sanitizeUrl(url);
+      if (!clean) return lbl;
+      const i = tokens.length;
+      tokens.push(`<a class="editor-link" href="${clean}" target="_blank" rel="noopener noreferrer" contenteditable="false">${lbl}</a>`);
+      return `___L${i}___`;
     });
-
-    // <a ...>...</a> ya existentes
-    safe = safe.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, (match) => {
-      const idx = linkTokens.length;
-      linkTokens.push(match);
-      return `___LINK_TOKEN_${idx}___`;
+    safe = safe.replace(/(https?:\/\/[^\s<>"'\(\)]+)/gi, (raw) => {
+      const i = tokens.length;
+      tokens.push(`<a class="editor-link" href="${raw}" target="_blank" rel="noopener noreferrer" contenteditable="false">${raw}</a>`);
+      return `___L${i}___`;
     });
-
-    // Raw URLs: https://... o http://...
-    const rawUrlRegex = /(https?:\/\/[^\s<>"'\(\)]+)/gi;
-    safe = safe.replace(rawUrlRegex, (rawUrl) => {
-      const { element, trailing } = this.createLinkElement(rawUrl);
-      const idx = linkTokens.length;
-      linkTokens.push(element.outerHTML);
-      return `___LINK_TOKEN_${idx}___` + (trailing || '');
-    });
-
-    // Restaurar tokens de enlace
-    linkTokens.forEach((token, idx) => {
-      safe = safe.replace(`___LINK_TOKEN_${idx}___`, token);
-    });
-
-    // Restaurar spans de color
-    colorPlaceholders.forEach((item, idx) => {
-      safe = safe.replace(`___COLOR_TOKEN_${idx}___`, `<span style="color: ${item.color}">${this.inlineMarkdownToHTML(item.inner)}</span>`);
-    });
-
+    tokens.forEach((html, i) => { safe = safe.replace(`___L${i}___`, html); });
     return safe;
   }
 
-  attachCheckboxListeners() {
-    this.dom.editorBody.querySelectorAll('.task-checkbox').forEach(box => {
-      if (box._hasListener) return;
-      box._hasListener = true;
-      box.addEventListener('click', (e) => {
-        e.stopPropagation();
-        box.classList.toggle('checked');
-        const text = box.parentElement?.querySelector('.task-text');
-        if (text) text.classList.toggle('checked');
-        this.onNoteChanged();
-      });
-    });
-  }
-
   getEditorContent() {
-    let output = '';
+    let out = '';
     const walk = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        output += node.textContent;
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const tag = node.tagName.toLowerCase();
+      if (node.nodeType === Node.TEXT_NODE) { out += node.textContent; return; }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName.toLowerCase();
 
-        if (node.classList && node.classList.contains('note-image-card')) {
-          const img = node.querySelector('img');
-          if (img) {
-            const src = img.getAttribute('src') || '';
-            const alt = img.getAttribute('alt') || 'Imagen';
-            output += `\n![${alt}](${src})\n\n`;
-          }
-          return;
-        }
-
-        if (node.classList && node.classList.contains('editorial-callout')) {
-          const header = node.querySelector('.callout-header')?.textContent || 'IDEA';
-          const p = node.querySelector('p')?.textContent || '';
-          output += `\n> [!${header}]\n> ${p.trim()}\n\n`;
-          return;
-        }
-
-        if (node.classList && node.classList.contains('task-item')) {
-          const isChecked = node.querySelector('.task-checkbox')?.classList.contains('checked');
-          const span = node.querySelector('.task-text')?.textContent || '';
-          output += `\n- [${isChecked ? 'x' : ' '}] ${span.trim()}\n`;
-          return;
-        }
-
-        if ((tag === 'span' || tag === 'font') && (node.style.color || node.getAttribute('color'))) {
-          const col = node.style.color || node.getAttribute('color');
-          output += `<span style="color: ${col}">`;
-          node.childNodes.forEach(walk);
-          output += `</span>`;
-          return;
-        }
-
-        if (tag === 'a') {
-          if (node.classList && node.classList.contains('wiki-link')) {
-            const title = node.getAttribute('data-title') || node.textContent.trim();
-            output += `[[${title}]]`;
-            return;
-          }
+      if (node.classList.contains('note-image')) {
+        const img = node.querySelector('img');
+        if (img) out += `\n![${img.alt || 'Imagen'}](${img.getAttribute('src') || ''})\n`;
+        return;
+      }
+      if (node.classList.contains('code-block')) {
+        const lang = node.getAttribute('data-lang') || '';
+        const code = node.querySelector('code')?.textContent || '';
+        out += `\n\`\`\`${lang}\n${code}\n\`\`\`\n`;
+        return;
+      }
+      if (node.classList.contains('toggle-block')) {
+        const t = node.querySelector('.toggle-title')?.textContent?.trim() || 'Desplegable';
+        const b = node.querySelector('.toggle-body')?.innerText?.trim() || '';
+        out += `\n<details>\n<summary>${t}</summary>\n${b}\n</details>\n`;
+        return;
+      }
+      if (node.classList.contains('callout-block')) {
+        const lbl = node.querySelector('.callout-label')?.textContent || 'NOTA';
+        const body = node.querySelector('p')?.textContent || '';
+        out += `\n> [!${lbl}] ${body.trim()}\n`;
+        return;
+      }
+      if (node.classList.contains('task-item')) {
+        const checked = node.querySelector('.task-check')?.classList.contains('checked');
+        const txt = node.querySelector('.task-text')?.textContent || '';
+        out += `\n- [${checked ? 'x' : ' '}] ${txt.trim()}\n`;
+        return;
+      }
+      if (tag === 'a') {
+        if (node.classList.contains('wiki-link')) {
+          out += `[[${node.getAttribute('data-title') || node.textContent.trim()}]]`;
+        } else {
           const href = node.getAttribute('href') || '';
-          const textSpan = node.querySelector('span');
-          const text = textSpan ? textSpan.textContent.trim() : node.textContent.trim();
-          if (!href) {
-            output += text;
-          } else if (text === href) {
-            output += href;
-          } else {
-            output += `[${text}](${href})`;
-          }
-          return;
+          const txt = node.textContent.trim();
+          out += !href ? txt : (txt === href ? href : `[${txt}](${href})`);
         }
-
-        if (tag === 'h1') {
-          output += `\n# `;
-          node.childNodes.forEach(walk);
-          output += `\n\n`;
-          return;
-        }
-        if (tag === 'h2') {
-          output += `\n## `;
-          node.childNodes.forEach(walk);
-          output += `\n\n`;
-          return;
-        }
-        if (tag === 'h3') {
-          output += `\n### `;
-          node.childNodes.forEach(walk);
-          output += `\n\n`;
-          return;
-        }
-        if (tag === 'hr') {
-          output += `\n---\n\n`;
-          return;
-        }
-        if (tag === 'strong' || tag === 'b') {
-          output += `**${node.textContent}**`;
-          return;
-        }
-        if (tag === 'em' || tag === 'i') {
-          output += `*${node.textContent}*`;
-          return;
-        }
-        if (tag === 'code' && node.parentElement?.tagName.toLowerCase() !== 'pre') {
-          output += `\`${node.textContent}\``;
-          return;
-        }
-        if (node.classList && node.classList.contains('wiki-link')) {
-          const title = node.getAttribute('data-title') || node.textContent.trim();
-          output += `[[${title}]]`;
-          return;
-        }
-        if (tag === 'br') {
-          output += '\n';
-          return;
-        }
-        if (tag === 'p' || tag === 'div') {
-          if (output && !output.endsWith('\n')) output += '\n';
-          node.childNodes.forEach(walk);
-          if (!output.endsWith('\n')) output += '\n';
-          return;
-        }
-
+        return;
+      }
+      if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+        out += `\n${'#'.repeat(Number(tag[1]))} `;
         node.childNodes.forEach(walk);
+        out += '\n';
+        return;
       }
+      if (tag === 'hr') { out += '\n---\n'; return; }
+      if (tag === 'strong' || tag === 'b') { out += `**${node.textContent}**`; return; }
+      if (tag === 'em' || tag === 'i') { out += `*${node.textContent}*`; return; }
+      if (tag === 'code') { out += `\`${node.textContent}\``; return; }
+      if (tag === 'br') { out += '\n'; return; }
+      if (tag === 'p' || tag === 'div') {
+        if (out && !out.endsWith('\n')) out += '\n';
+        node.childNodes.forEach(walk);
+        if (!out.endsWith('\n')) out += '\n';
+        return;
+      }
+      node.childNodes.forEach(walk);
     };
-
     this.dom.editorBody.childNodes.forEach(walk);
-    return output.trim();
+    return out.replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  // Tags
-  renderTags(tags = []) {
-    this.dom.tagsContainer.innerHTML = '';
-    tags.forEach((tag, idx) => {
-      const pill = document.createElement('span');
-      pill.className = 'tag-pill';
-      pill.innerHTML = `#${tag} <svg viewBox="0 0 24 24" width="10" height="10" stroke="currentColor" stroke-width="2.5" fill="none"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
-      pill.addEventListener('click', (e) => {
+  attachTaskListeners() {
+    this.dom.editorBody.querySelectorAll('.task-check').forEach(box => {
+      if (box._bound) return;
+      box._bound = true;
+      const flip = (e) => {
         e.stopPropagation();
-        this.removeTag(idx);
+        const checked = box.classList.toggle('checked');
+        box.setAttribute('aria-checked', String(checked));
+        box.parentElement?.querySelector('.task-text')?.classList.toggle('checked', checked);
+        this.onNoteChanged();
+      };
+      box.addEventListener('click', flip);
+      box.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(e); }
       });
-      this.dom.tagsContainer.appendChild(pill);
     });
-
-    const addBtn = document.createElement('button');
-    addBtn.className = 'btn-add-tag';
-    addBtn.textContent = '+ Tag';
-    addBtn.addEventListener('click', () => {
-      const newTag = prompt('Nombre de la etiqueta:');
-      if (newTag && newTag.trim()) {
-        this.addTag(newTag.trim().replace(/^#/, ''));
-      }
-    });
-    this.dom.tagsContainer.appendChild(addBtn);
-  }
-
-  addTag(tag) {
-    const note = this.notes.find(n => n.id === this.activeNoteId);
-    if (!note) return;
-    if (!note.tags) note.tags = [];
-    if (!note.tags.includes(tag)) {
-      note.tags.push(tag);
-      this.onNoteChanged();
-      this.renderTags(note.tags);
-      haptics.playTap();
-    }
-  }
-
-  removeTag(index) {
-    const note = this.notes.find(n => n.id === this.activeNoteId);
-    if (!note || !note.tags) return;
-    note.tags.splice(index, 1);
-    this.onNoteChanged();
-    this.renderTags(note.tags);
-    haptics.playTap();
-  }
-
-  // Sidebar List
-  renderNoteList() {
-    this.dom.notesList.innerHTML = '';
-    this.updateTrashBadge();
-
-    const activeNotes = this.getActiveNotes();
-
-    let filtered = activeNotes.filter(note => {
-      if (this.activeObjectFilter === 'all') return true;
-      return note.type === this.activeObjectFilter;
-    });
-
-    if (this.sidebarFilterQuery) {
-      const q = this.sidebarFilterQuery.toLowerCase();
-      filtered = filtered.filter(note => {
-        const titleMatch = (note.title || '').toLowerCase().includes(q);
-        const tagMatch = (note.tags || []).some(t => t.toLowerCase().includes(q));
-        const contentMatch = (note.content || '').toLowerCase().includes(q);
-        return titleMatch || tagMatch || contentMatch;
-      });
-    }
-
-    this.dom.noteCountBadge.textContent = `${filtered.length}`;
-
-    if (filtered.length === 0) {
-      const emptyDiv = document.createElement('div');
-      emptyDiv.style.cssText = 'padding: 30px 16px; text-align: center; color: var(--text-muted); font-size: 0.8rem; line-height: 1.5;';
-      emptyDiv.textContent = this.sidebarFilterQuery ? 'No se encontraron notas con ese criterio.' : 'No hay notas en esta categoría.';
-      this.dom.notesList.appendChild(emptyDiv);
-      return;
-    }
-
-    // Ordenar rigurosamente por última fecha de modificación (más reciente arriba)
-    filtered.sort((a, b) => {
-      const timeA = new Date(a.updatedAt || 0).getTime();
-      const timeB = new Date(b.updatedAt || 0).getTime();
-      return timeB - timeA;
-    });
-
-    const pinned = filtered.filter(n => !!(n.isPinned || n.pinned));
-    const regular = filtered.filter(n => !n.isPinned && !n.pinned);
-
-    const renderCard = (note) => {
-      const isPinned = !!(note.isPinned || note.pinned);
-      const card = document.createElement('div');
-      card.className = `note-card-compact ${note.id === this.activeNoteId ? 'selected' : ''}`;
-      card.setAttribute('data-id', note.id);
-      card.setAttribute('data-color', note.color || 'amber');
-
-      const cleanContent = (note.content || '')
-        .replace(/!\[.*?\]\([^\)]*\)/g, '[Imagen]')
-        .replace(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/g, '')
-        .replace(/[#*`>\[\]\(!\)]/g, '')
-        .trim();
-      const previewSnippet = cleanContent.slice(0, 85) || 'Sin contenido adicional...';
-      const mainTag = (note.tags && note.tags[0]) ? `#${note.tags[0]}` : 'General';
-      const objMeta = OBJECT_TYPES[note.type] || OBJECT_TYPES.idea;
-      const date = new Date(note.updatedAt || Date.now());
-      const dateStr = date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
-
-      card.innerHTML = `
-        <div class="note-card-header-row">
-          <span class="note-card-obj-badge">${objMeta.icon} ${objMeta.label}</span>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            <span style="font-size: 0.65rem; color: var(--text-muted); font-family: var(--font-mono);">${dateStr}</span>
-            <button class="btn-card-pin ${isPinned ? 'active' : ''}" data-pin-id="${note.id}" title="${isPinned ? 'Desfijar apunte' : 'Fijar apunte al inicio'}" aria-label="${isPinned ? 'Desfijar' : 'Fijar'}">
-              <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="${isPinned ? 'currentColor' : 'none'}">
-                <line x1="12" y1="17" x2="12" y2="22"></line>
-                <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a1 1 0 0 0 0-2H8a1 1 0 0 0 0 2h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="note-card-title">${note.title || 'Sin título'}</div>
-        <div class="note-card-snippet">${previewSnippet}</div>
-        <div class="note-card-meta">
-          <span class="note-card-tag">${mainTag}</span>
-        </div>
-      `;
-
-      // Clic para fijar con un solo toque sin navegar
-      const pinBtn = card.querySelector('.btn-card-pin');
-      if (pinBtn) {
-        pinBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          this.togglePinNote(note.id);
-        });
-      }
-
-      card.addEventListener('click', () => {
-        this.selectNote(note.id);
-        if (this.currentView === 'broadsheet') this.switchView('editor');
-      });
-
-      card.addEventListener('contextmenu', (e) => this.openContextMenu(e, note.id));
-      return card;
-    };
-
-    if (pinned.length > 0) {
-      const pinHeader = document.createElement('div');
-      pinHeader.className = 'nav-sub-divider';
-      pinHeader.innerHTML = `
-        <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="currentColor">
-          <line x1="12" y1="17" x2="12" y2="22"></line>
-          <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a1 1 0 0 0 0-2H8a1 1 0 0 0 0 2h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z"></path>
-        </svg>
-        <span>Fijadas</span>
-        <span class="count-badge">${pinned.length}</span>
-      `;
-      this.dom.notesList.appendChild(pinHeader);
-      pinned.forEach(n => this.dom.notesList.appendChild(renderCard(n)));
-
-      if (regular.length > 0) {
-        const regHeader = document.createElement('div');
-        regHeader.className = 'nav-sub-divider';
-        regHeader.innerHTML = `
-          <span>Recientes</span>
-          <span class="count-badge">${regular.length}</span>
-        `;
-        this.dom.notesList.appendChild(regHeader);
-      }
-    }
-
-    regular.forEach(n => this.dom.notesList.appendChild(renderCard(n)));
-  }
-
-  updateSidebarCard(note) {
-    const card = this.dom.notesList.querySelector(`.note-card-compact[data-id="${note.id}"]`);
-    if (card) {
-      card.setAttribute('data-color', note.color || 'amber');
-      card.querySelector('.note-card-title').textContent = note.title || 'Sin título';
-      const cleanContent = (note.content || '')
-        .replace(/!\[.*?\]\([^\)]*\)/g, '[Imagen]')
-        .replace(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/g, '')
-        .replace(/[#*`>\[\]\(!\)]/g, '')
-        .trim();
-      card.querySelector('.note-card-snippet').textContent = cleanContent.slice(0, 85) || 'Sin contenido adicional...';
-    }
-  }
-
-  // Broadsheet / Muro de Tarjetas View (Supernotes style)
-  renderBroadsheet() {
-    this.dom.broadsheetGrid.innerHTML = '';
-
-    const activeNotes = this.getActiveNotes();
-
-    let filtered = activeNotes.filter(note => {
-      if (this.activeObjectFilter === 'all') return true;
-      return note.type === this.activeObjectFilter;
-    });
-
-    filtered.sort((a, b) => {
-      const pinA = !!(a.isPinned || a.pinned);
-      const pinB = !!(b.isPinned || b.pinned);
-      if (pinA !== pinB) return pinB ? 1 : -1;
-      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
-    });
-
-    filtered.forEach(note => {
-      const isPinned = !!(note.isPinned || note.pinned);
-      const tile = document.createElement('article');
-      tile.className = 'card-tile';
-
-      const objMeta = OBJECT_TYPES[note.type] || OBJECT_TYPES.idea;
-      const cleanContent = (note.content || '')
-        .replace(/!\[.*?\]\([^\)]*\)/g, '[Imagen]')
-        .replace(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/g, '')
-        .replace(/[#*`>\[\]\(!\)]/g, '')
-        .trim();
-      const previewSnippet = cleanContent.slice(0, 140) || 'Sin contenido...';
-      const date = new Date(note.updatedAt || Date.now());
-      const dateStr = date.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
-
-      let coverHtml = '';
-      if (note.cover) {
-        const bgStyle = note.cover.startsWith('http') || note.cover.startsWith('data:')
-          ? `background-image: url('${note.cover}')`
-          : `background: ${note.cover}`;
-        coverHtml = `<div class="card-tile-cover" style="${bgStyle}"></div>`;
-      }
-
-      tile.innerHTML = `
-        ${coverHtml}
-        <div class="card-tile-content">
-          <div class="card-tile-header">
-            <span class="card-tile-badge">${objMeta.icon} ${objMeta.label}</span>
-            <div style="display: flex; align-items: center; gap: 6px;">
-              ${isPinned ? `
-                <span title="Apunte fijado" style="color: #d97706; display: inline-flex; align-items: center;">
-                  <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="currentColor">
-                    <line x1="12" y1="17" x2="12" y2="22"></line>
-                    <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a1 1 0 0 0 0-2H8a1 1 0 0 0 0 2h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z"></path>
-                  </svg>
-                </span>
-              ` : ''}
-              <span style="width: 10px; height: 10px; border-radius: 50%; background: var(--note-accent);"></span>
-            </div>
-          </div>
-          <h3 class="card-tile-title">${note.title || 'Sin título'}</h3>
-          <p class="card-tile-snippet">${previewSnippet}</p>
-          <div class="card-tile-footer">
-            <span>${(note.tags && note.tags[0]) ? '#' + note.tags[0] : '#General'}</span>
-            <span>${dateStr}</span>
-          </div>
-        </div>
-      `;
-
-      tile.addEventListener('click', () => {
-        this.selectNote(note.id);
-        this.switchView('editor');
-      });
-
-      this.setupCardTilt(tile);
-      tile.addEventListener('contextmenu', (e) => this.openContextMenu(e, note.id));
-
-      this.dom.broadsheetGrid.appendChild(tile);
-    });
-  }
-
-  switchView(view) {
-    this.currentView = view;
-    this.dom.tabEditor.classList.toggle('active', view === 'editor');
-    this.dom.tabPreview.classList.toggle('active', view === 'preview');
-    this.dom.tabBroadsheet.classList.toggle('active', view === 'broadsheet');
-    this.dom.tabGraph.classList.toggle('active', view === 'graph');
-    this.updateTabIndicator();
-
-    // Ocultar todas las vistas secundarias
-    this.dom.graphContainer.classList.remove('active');
-    this.dom.broadsheetContainer.classList.remove('active');
-    document.getElementById('editorViewport').style.display = 'flex';
-
-    if (view === 'editor') {
-      this.dom.editorBody.style.display = 'block';
-      this.dom.renderedPreview.classList.remove('active');
-      if (this.graph) this.graph.stop();
-    } else if (view === 'preview') {
-      this.dom.editorBody.style.display = 'none';
-      this.dom.renderedPreview.classList.add('active');
-      const note = this.notes.find(n => n.id === this.activeNoteId);
-      if (note) this.renderRenderedPreview(note.content);
-      if (this.graph) this.graph.stop();
-    } else if (view === 'broadsheet') {
-      document.getElementById('editorViewport').style.display = 'none';
-      this.dom.broadsheetContainer.classList.add('active');
-      this.renderBroadsheet();
-      if (this.graph) this.graph.stop();
-    } else if (view === 'graph') {
-      document.getElementById('editorViewport').style.display = 'none';
-      this.dom.graphContainer.classList.add('active');
-      if (this.graph) {
-        this.graph.setData(this.notes);
-        this.graph.start();
-      }
-    }
   }
 
   applyFormat(format) {
-    haptics.playTap();
     this.dom.editorBody.focus();
     const sel = window.getSelection();
-    let selected = '';
-    let range = null;
-    if (sel && sel.rangeCount > 0 && this.dom.editorBody.contains(sel.getRangeAt(0).commonAncestorContainer)) {
-      range = sel.getRangeAt(0);
-      selected = sel.toString();
-    }
+    const range = sel && sel.rangeCount > 0 && this.dom.editorBody.contains(sel.getRangeAt(0).commonAncestorContainer)
+      ? sel.getRangeAt(0)
+      : null;
+    const selected = range ? sel.toString() : '';
 
-    if (format === 'bold') {
-      document.execCommand('bold', false, null);
+    if (format === 'bold' || format === 'italic') {
+      document.execCommand(format, false, null);
       this.onNoteChanged();
-      this.updateTelemetry();
       return;
     }
 
-    if (format === 'italic') {
-      document.execCommand('italic', false, null);
-      this.onNoteChanged();
-      this.updateTelemetry();
-      return;
+    let el = null;
+    if (format === 'h1') { el = document.createElement('h1'); el.innerHTML = selected ? this.escapeHtml(selected) : '<br>'; }
+    else if (format === 'h2') { el = document.createElement('h2'); el.innerHTML = selected ? this.escapeHtml(selected) : '<br>'; }
+    else if (format === 'task') el = this.createTaskItem(selected || '', false);
+    else if (format === 'callout') {
+      el = document.createElement('div');
+      el.className = 'callout-block';
+      el.innerHTML = `<div class="callout-label" contenteditable="false">NOTA</div><p>${selected ? this.escapeHtml(selected) : '<br>'}</p>`;
+    } else if (format === 'code') el = this.createCodeBlock(selected || '', '');
+    else if (format === 'toggle') el = this.createToggleBlock(selected || '', '');
+    else if (format === 'divider') el = document.createElement('hr');
+    if (!el) return;
+
+    let anchor = null;
+    if (range) {
+      let cur = range.startContainer;
+      if (cur.nodeType === Node.TEXT_NODE) cur = cur.parentNode;
+      while (cur && cur !== this.dom.editorBody && cur.parentNode !== this.dom.editorBody) cur = cur.parentNode;
+      if (cur && cur.parentNode === this.dom.editorBody) anchor = cur;
     }
 
-    let elemToInsert = null;
+    const nextP = document.createElement('p');
+    nextP.innerHTML = '<br>';
+    if (anchor) {
+      const emptyP = anchor.tagName === 'P' && !(anchor.textContent || '').trim() && !anchor.querySelector('img');
+      if (emptyP) anchor.replaceWith(el);
+      else anchor.insertAdjacentElement('afterend', el);
+    } else {
+      this.dom.editorBody.appendChild(el);
+    }
+    el.insertAdjacentElement('afterend', nextP);
 
-    if (format === 'h1') {
-      elemToInsert = document.createElement('h1');
-      elemToInsert.className = 'editor-h1';
-      elemToInsert.textContent = selected || 'Título Principal';
-    } else if (format === 'h2') {
-      elemToInsert = document.createElement('h2');
-      elemToInsert.className = 'editor-h2';
-      elemToInsert.textContent = selected || 'Subtítulo';
-    } else if (format === 'h3') {
-      elemToInsert = document.createElement('h3');
-      elemToInsert.className = 'editor-h3';
-      elemToInsert.textContent = selected || 'Encabezado H3';
-    } else if (format === 'task') {
-      elemToInsert = document.createElement('div');
-      elemToInsert.className = 'task-item';
-      elemToInsert.innerHTML = `
-        <div class="task-checkbox" contenteditable="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-        </div>
-        <span class="task-text">${selected || 'Tarea pendiente'}</span>
-      `;
-      elemToInsert.querySelector('.task-checkbox').addEventListener('click', (e) => {
-        e.stopPropagation();
-        elemToInsert.querySelector('.task-checkbox').classList.toggle('checked');
-        elemToInsert.querySelector('.task-text').classList.toggle('checked');
-        this.onNoteChanged();
-      });
-    } else if (format === 'callout') {
-      elemToInsert = document.createElement('div');
-      elemToInsert.className = 'editorial-callout';
-      elemToInsert.innerHTML = `
-        <div class="callout-header" contenteditable="false">IDEA</div>
-        <p>${selected || 'Nota conceptual destacada'}</p>
-      `;
-    } else if (format === 'code') {
-      elemToInsert = document.createElement('div');
-      elemToInsert.className = 'code-block-container';
-      elemToInsert.innerHTML = `
-        <div class="code-block-header" contenteditable="false"><span>JAVASCRIPT</span><span>UTF-8</span></div>
-        <pre class="code-block-content"><code>${selected || '// Código aquí'}</code></pre>
-      `;
+    if (sel) {
+      const r = document.createRange();
+      const target = format === 'divider' ? nextP
+        : format === 'code' ? el.querySelector('code')
+        : format === 'task' ? el.querySelector('.task-text')
+        : format === 'callout' ? el.querySelector('p')
+        : format === 'toggle' ? el.querySelector('.toggle-title')
+        : el;
+      r.selectNodeContents(target || el);
+      r.collapse(format === 'divider');
+      sel.removeAllRanges();
+      sel.addRange(r);
     }
 
-    if (elemToInsert) {
-      if (range) {
-        range.deleteContents();
-        range.insertNode(elemToInsert);
-        const pNext = document.createElement('p');
-        pNext.innerHTML = '<br>';
-        elemToInsert.parentNode.insertBefore(pNext, elemToInsert.nextSibling);
-
-        const newRange = document.createRange();
-        newRange.selectNodeContents(elemToInsert);
-        newRange.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(newRange);
-      } else {
-        this.dom.editorBody.appendChild(elemToInsert);
-        const pNext = document.createElement('p');
-        pNext.innerHTML = '<br>';
-        this.dom.editorBody.appendChild(pNext);
-      }
-    }
-
+    this.attachTaskListeners();
     this.onNoteChanged();
-    this.updateTelemetry();
-    this.dom.editorBody.focus();
   }
 
-  setupLiveMarkdownShortcuts() {
+  setupMarkdownShortcuts() {
     this.dom.editorBody.addEventListener('keydown', (e) => {
-      // 1. Manejo de Space para transformar prefijos de markdown instantáneamente
-      if (e.key === ' ' || e.key === 'Spacebar') {
+      if (e.key !== ' ') return;
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return;
+      const r = sel.getRangeAt(0);
+      const node = r.startContainer;
+      if (node.nodeType !== Node.TEXT_NODE) return;
+      const before = node.textContent.slice(0, r.startOffset).trim();
+
+      if (/^#{1,3}$/.test(before)) {
+        e.preventDefault();
+        const h = document.createElement(`h${before.length}`);
+        h.textContent = node.textContent.slice(r.startOffset) || '';
+        if (!h.textContent) h.innerHTML = '<br>';
+        this.replaceTopBlock(node, h);
+        this.placeCaretStart(h);
+        this.onNoteChanged();
+      } else if (before === '[]' || before === '-' || before === '- [ ]') {
+        e.preventDefault();
+        const t = this.createTaskItem(node.textContent.slice(r.startOffset), false);
+        this.replaceTopBlock(node, t);
+        this.attachTaskListeners();
+        this.placeCaretStart(t.querySelector('.task-text'));
+        this.onNoteChanged();
+      } else if (before === '>') {
+        e.preventDefault();
+        const c = document.createElement('div');
+        c.className = 'callout-block';
+        c.innerHTML = `<div class="callout-label" contenteditable="false">NOTA</div><p>${this.escapeHtml(node.textContent.slice(r.startOffset)) || '<br>'}</p>`;
+        this.replaceTopBlock(node, c);
+        this.placeCaretStart(c.querySelector('p'));
+        this.onNoteChanged();
+      }
+    });
+  }
+
+  replaceTopBlock(node, newEl) {
+    let block = node.parentNode;
+    while (block && block !== this.dom.editorBody && block.parentNode !== this.dom.editorBody) block = block.parentNode;
+    if (block && block.parentNode === this.dom.editorBody) block.replaceWith(newEl);
+    else this.dom.editorBody.appendChild(newEl);
+  }
+
+  placeCaretStart(el) {
+    const sel = window.getSelection();
+    if (!sel || !el) return;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  // Comprime a WebP/JPEG para respetar el límite gratuito de Firestore (1 MiB)
+  processImageFile(file) {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxW = 1024;
+        let { width: w, height: h } = img;
+        if (w > maxW) { h = Math.round((h * maxW) / w); w = maxW; }
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+
+        let dataUrl = canvas.toDataURL('image/webp', 0.78);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+        }
+        if (dataUrl.length > 260000) {
+          dataUrl = canvas.toDataURL('image/webp', 0.56);
+          if (!dataUrl.startsWith('data:image/webp')) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+          }
+        }
+
+        const currentNote = this.notes.find(n => n.id === this.activeNoteId);
+        if (currentNote && estimateNoteBytes(currentNote) + dataUrl.length > MAX_NOTE_BYTES) {
+          this.showToast('Sin espacio en esta nota (máx. 850 KB)');
+          return;
+        }
+
+        this.dom.editorBody.appendChild(this.createImageFigure(dataUrl, 'Imagen'));
+        const nextP = document.createElement('p');
+        nextP.innerHTML = '<br>';
+        this.dom.editorBody.appendChild(nextP);
+        this.onNoteChanged();
+        this.showToast('Imagen optimizada');
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /* Menús flotantes */
+  setupSelectionBar() {
+    const bar = this.dom.selectionBar;
+    document.addEventListener('selectionchange', () => {
+      if (this.currentView !== 'editor') { bar.classList.remove('visible'); return; }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { bar.classList.remove('visible'); return; }
+      const r = sel.getRangeAt(0);
+      if (!this.dom.editorBody.contains(r.commonAncestorContainer) || !sel.toString().trim()) {
+        bar.classList.remove('visible');
+        return;
+      }
+      const rect = r.getBoundingClientRect();
+      bar.classList.add('visible');
+      bar.style.top = `${Math.max(8, rect.top - 42)}px`;
+      bar.style.left = `${Math.max(8, Math.min(window.innerWidth - 200, rect.left + rect.width / 2 - 90))}px`;
+    });
+    bar.querySelectorAll('.sel-btn').forEach(btn => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.applyFormat(btn.getAttribute('data-format'));
+        bar.classList.remove('visible');
+      });
+    });
+  }
+
+  setupSlashMenu() {
+    const items = [
+      { id: 'h1', label: 'Título 1' },
+      { id: 'h2', label: 'Título 2' },
+      { id: 'task', label: 'Tarea' },
+      { id: 'toggle', label: 'Desplegable' },
+      { id: 'callout', label: 'Destacado' },
+      { id: 'code', label: 'Código' },
+      { id: 'divider', label: 'Divisor' },
+      { id: 'image', label: 'Imagen' }
+    ];
+    const render = () => {
+      this.dom.slashMenu.innerHTML = '';
+      items.forEach((it, idx) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `menu-item ${idx === this.slashIndex ? 'selected' : ''}`;
+        b.textContent = it.label;
+        b.addEventListener('click', () => run(it));
+        this.dom.slashMenu.appendChild(b);
+      });
+    };
+    const run = (it) => {
+      this.slashOpen = false;
+      this.dom.slashMenu.classList.remove('open');
+      this.stripTriggerChar('/');
+      if (it.id === 'image') this.dom.fileInputImage.click();
+      else this.applyFormat(it.id);
+    };
+
+    this.dom.editorBody.addEventListener('keydown', (e) => {
+      if (this.slashOpen) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); this.slashIndex = (this.slashIndex + 1) % items.length; render(); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); this.slashIndex = (this.slashIndex - 1 + items.length) % items.length; render(); return; }
+        if (e.key === 'Enter') { e.preventDefault(); run(items[this.slashIndex]); return; }
+        if (e.key === 'Escape' || e.key === 'Backspace' || e.key === ' ') {
+          this.slashOpen = false;
+          this.dom.slashMenu.classList.remove('open');
+          if (e.key === 'Escape') { e.preventDefault(); return; }
+        }
+      }
+      if (e.key === '/' && !this.slashOpen && !this.wikiOpen) {
         const sel = window.getSelection();
         if (!sel || !sel.rangeCount) return;
-        const range = sel.getRangeAt(0);
-        const node = range.startContainer;
-
-        if (node && node.nodeType === Node.TEXT_NODE) {
-          const textBefore = node.textContent.slice(0, range.startOffset);
-          const trimmed = textBefore.trim();
-
-          // Encabezados: # + espacio, ## + espacio, ### + espacio
-          if (/^#{1,3}$/.test(trimmed)) {
-            e.preventDefault();
-            const level = trimmed.length;
-            const heading = document.createElement(`h${level}`);
-            heading.className = `editor-h${level}`;
-
-            const remaining = node.textContent.slice(range.startOffset);
-            heading.textContent = remaining;
-            if (!heading.textContent) heading.innerHTML = '<br>';
-
-            const parent = node.parentNode;
-            if (parent === this.dom.editorBody) {
-              parent.replaceChild(heading, node);
-            } else if (parent && parent.parentNode === this.dom.editorBody) {
-              parent.parentNode.replaceChild(heading, parent);
-            } else {
-              parent.replaceChild(heading, node);
-            }
-
-            const newRange = document.createRange();
-            newRange.selectNodeContents(heading);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-
-            haptics.playTap();
-            this.onNoteChanged();
-            this.updateTelemetry();
-            return;
-          }
-
-          // Transformación instantánea de URL a enlace interactivo al pulsar espacio
-          const urlMatch = textBefore.match(/(https?:\/\/[^\s]+)$/);
-          if (urlMatch) {
-            e.preventDefault();
-            const fullUrl = urlMatch[1];
-            const { element: linkElem, trailing } = this.createLinkElement(fullUrl);
-            const startIdx = textBefore.lastIndexOf(fullUrl);
-            const beforeUrl = textBefore.slice(0, startIdx);
-            const afterCursor = node.textContent.slice(range.startOffset);
-
-            const spaceNode = document.createTextNode((trailing || '') + '\u00A0');
-            const parent = node.parentNode;
-
-            const frag = document.createDocumentFragment();
-            if (beforeUrl) frag.appendChild(document.createTextNode(beforeUrl));
-            frag.appendChild(linkElem);
-            frag.appendChild(spaceNode);
-            if (afterCursor) frag.appendChild(document.createTextNode(afterCursor));
-
-            parent.replaceChild(frag, node);
-
-            const newRange = document.createRange();
-            newRange.setStartAfter(spaceNode);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-
-            this.onNoteChanged();
-            this.updateTelemetry();
-            return;
-          }
-
-          // Callouts / Citas: > + espacio
-          if (trimmed === '>') {
-            e.preventDefault();
-            const callout = document.createElement('div');
-            callout.className = 'editorial-callout';
-            const remaining = node.textContent.slice(range.startOffset);
-            callout.innerHTML = `<div class="callout-header" contenteditable="false">IDEA</div><p>${remaining || '<br>'}</p>`;
-
-            const parent = node.parentNode;
-            if (parent === this.dom.editorBody) {
-              parent.replaceChild(callout, node);
-            } else if (parent && parent.parentNode === this.dom.editorBody) {
-              parent.parentNode.replaceChild(callout, parent);
-            } else {
-              parent.replaceChild(callout, node);
-            }
-
-            const p = callout.querySelector('p');
-            const newRange = document.createRange();
-            newRange.selectNodeContents(p);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-
-            haptics.playTap();
-            this.onNoteChanged();
-            this.updateTelemetry();
-            return;
-          }
-
-          // Tareas: [] o - [ ] o - + espacio
-          if (trimmed === '[]' || trimmed === '- [ ]' || trimmed === '-') {
-            e.preventDefault();
-            const taskItem = document.createElement('div');
-            taskItem.className = 'task-item';
-            const remaining = node.textContent.slice(range.startOffset);
-            taskItem.innerHTML = `
-              <div class="task-checkbox" contenteditable="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              </div>
-              <span class="task-text">${remaining || '<br>'}</span>
-            `;
-
-            taskItem.querySelector('.task-checkbox').addEventListener('click', (ev) => {
-              ev.stopPropagation();
-              taskItem.querySelector('.task-checkbox').classList.toggle('checked');
-              taskItem.querySelector('.task-text').classList.toggle('checked');
-              this.onNoteChanged();
-            });
-
-            const parent = node.parentNode;
-            if (parent === this.dom.editorBody) {
-              parent.replaceChild(taskItem, node);
-            } else if (parent && parent.parentNode === this.dom.editorBody) {
-              parent.parentNode.replaceChild(taskItem, parent);
-            } else {
-              parent.replaceChild(taskItem, node);
-            }
-
-            const span = taskItem.querySelector('.task-text');
-            const newRange = document.createRange();
-            newRange.selectNodeContents(span);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-
-            haptics.playTap();
-            this.onNoteChanged();
-            this.updateTelemetry();
-            return;
-          }
-        }
-      }
-
-      // 2. Al presionar Enter: autolink si termina en URL, o salto de párrafo en encabezados
-      if (e.key === 'Enter' && !e.shiftKey) {
-        const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          const node = range.startContainer;
-
-          // Autolink de URL al presionar Enter al final de una dirección web
-          if (node && node.nodeType === Node.TEXT_NODE) {
-            const textBefore = node.textContent.slice(0, range.startOffset);
-            const urlMatch = textBefore.match(/(https?:\/\/[^\s]+)$/);
-            if (urlMatch) {
-              e.preventDefault();
-              const fullUrl = urlMatch[1];
-              const { element: linkElem, trailing } = this.createLinkElement(fullUrl);
-              const startIdx = textBefore.lastIndexOf(fullUrl);
-              const beforeUrl = textBefore.slice(0, startIdx);
-              const afterCursor = node.textContent.slice(range.startOffset);
-
-              const parent = node.parentNode;
-              const frag = document.createDocumentFragment();
-              if (beforeUrl) frag.appendChild(document.createTextNode(beforeUrl));
-              frag.appendChild(linkElem);
-              if (trailing) frag.appendChild(document.createTextNode(trailing));
-
-              let block = parent;
-              while (block && block !== this.dom.editorBody && !['P', 'DIV', 'H1', 'H2', 'H3'].includes(block.tagName)) {
-                block = block.parentNode;
-              }
-
-              parent.replaceChild(frag, node);
-
-              const nextP = document.createElement('p');
-              if (afterCursor.trim()) {
-                nextP.textContent = afterCursor;
-              } else {
-                nextP.innerHTML = '<br>';
-              }
-
-              if (block && block.parentNode === this.dom.editorBody) {
-                block.parentNode.insertBefore(nextP, block.nextSibling);
-              } else {
-                this.dom.editorBody.appendChild(nextP);
-              }
-
-              const newRange = document.createRange();
-              newRange.setStart(nextP, 0);
-              newRange.collapse(true);
-              sel.removeAllRanges();
-              sel.addRange(newRange);
-
-              this.onNoteChanged();
-              this.updateTelemetry();
-              return;
-            }
-          }
-
-          let block = range.startContainer;
-          while (block && block !== this.dom.editorBody && !['H1', 'H2', 'H3'].includes(block.tagName)) {
-            block = block.parentNode;
-          }
-          if (block && ['H1', 'H2', 'H3'].includes(block.tagName)) {
-            e.preventDefault();
-            const p = document.createElement('p');
-            p.innerHTML = '<br>';
-            block.parentNode.insertBefore(p, block.nextSibling);
-
-            const newRange = document.createRange();
-            newRange.setStart(p, 0);
-            newRange.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-            this.onNoteChanged();
-            return;
-          }
+        const r = sel.getRangeAt(0);
+        const node = r.startContainer;
+        const prev = node.nodeType === Node.TEXT_NODE && r.startOffset > 0 ? node.textContent[r.startOffset - 1] : '';
+        if (prev === '' || /\s/.test(prev)) {
+          setTimeout(() => {
+            const rect = sel.getRangeAt(0).getBoundingClientRect();
+            this.slashOpen = true;
+            this.slashIndex = 0;
+            render();
+            this.dom.slashMenu.classList.add('open');
+            this.dom.slashMenu.style.top = `${Math.min(window.innerHeight - 280, Math.max(8, rect.bottom + 6))}px`;
+            this.dom.slashMenu.style.left = `${Math.min(window.innerWidth - 200, Math.max(8, rect.left))}px`;
+          }, 15);
         }
       }
     });
 
-    this.dom.editorBody.addEventListener('blur', () => {
-      this.autolinkEditorBody();
+    document.addEventListener('click', (e) => {
+      if (!this.dom.slashMenu.contains(e.target)) {
+        this.slashOpen = false;
+        this.dom.slashMenu.classList.remove('open');
+      }
     });
+  }
 
-    this.dom.editorBody.addEventListener('input', () => {
-      this.attachCheckboxListeners();
+  setupWikiMenu() {
+    let query = '';
+    const render = () => {
+      const list = this.getLiveNotes().filter(n => n.id !== this.activeNoteId && (!query || (n.title || '').toLowerCase().includes(query.toLowerCase())));
+      this.dom.wikiMenu.innerHTML = '';
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'menu-item menu-hint';
+        empty.textContent = query ? `Crear "${query}"` : 'Sin otras notas';
+        this.dom.wikiMenu.appendChild(empty);
+        return list;
+      }
+      list.forEach((n, idx) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `menu-item ${idx === this.wikiIndex ? 'selected' : ''}`;
+        b.textContent = n.title || 'Sin título';
+        b.addEventListener('click', () => this.insertWiki(n.title));
+        this.dom.wikiMenu.appendChild(b);
+      });
+      return list;
+    };
 
-      // Transformación reactiva de markdown (# , ## , ### ) en evento input
+    this.dom.editorBody.addEventListener('keyup', () => {
+      if (this.slashOpen) return;
       const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        let block = range.startContainer;
-        while (block && block !== this.dom.editorBody && !['P', 'DIV', 'H1', 'H2', 'H3'].includes(block.tagName)) {
-          block = block.parentNode;
-        }
-        if (block && block.tagName === 'P') {
-          const text = (block.textContent || '').replace(/\u00a0/g, ' ');
-          const match = text.match(/^(#{1,3})\s(.*)$/);
-          if (match) {
-            const level = match[1].length;
-            const content = match[2];
-            const heading = document.createElement(`h${level}`);
-            heading.className = `editor-h${level}`;
-            heading.textContent = content;
-            if (!heading.textContent) heading.innerHTML = '<br>';
-            block.parentNode.replaceChild(heading, block);
-
-            const newRange = document.createRange();
-            newRange.selectNodeContents(heading);
-            newRange.collapse(false);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-            this.onNoteChanged();
-          }
+      if (!sel || !sel.rangeCount) return;
+      const r = sel.getRangeAt(0);
+      const node = r.startContainer;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const before = node.textContent.slice(0, r.startOffset);
+        const idx = before.lastIndexOf('[[');
+        if (idx !== -1 && !before.slice(idx).includes(']]')) {
+          query = before.slice(idx + 2);
+          this.wikiOpen = true;
+          this.wikiIndex = 0;
+          render();
+          const rect = r.getBoundingClientRect();
+          this.dom.wikiMenu.classList.add('open');
+          this.dom.wikiMenu.style.top = `${Math.min(window.innerHeight - 240, Math.max(8, rect.bottom + 6))}px`;
+          this.dom.wikiMenu.style.left = `${Math.min(window.innerWidth - 210, Math.max(8, rect.left))}px`;
+          return;
         }
       }
-    });
-  }
-
-  renderRenderedPreview(markdown = '') {
-    let html = markdown
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-    // Callouts
-    html = html.replace(/&gt; \[!(IDEA|NOTE|WARNING)\]\n&gt; (.*)/g, (m, type, content) => {
-      return `<div class="editorial-callout"><div class="callout-header">${type}</div><p>${content}</p></div>`;
+      this.wikiOpen = false;
+      this.dom.wikiMenu.classList.remove('open');
     });
 
-    // Checkboxes
-    html = html.replace(/- \[([ x])\] (.*)/g, (match, checked, text) => {
-      const isChecked = checked.toLowerCase() === 'x';
-      return `
-        <div class="task-item">
-          <div class="task-checkbox ${isChecked ? 'checked' : ''}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
-          </div>
-          <span class="task-text ${isChecked ? 'checked' : ''}">${text}</span>
-        </div>
-      `;
-    });
-
-    // Imágenes: ![alt](url) o datos crudos base64
-    html = html.replace(/!\[(.*?)\]\((.*?)\)/g, '<img src="$2" alt="$1" loading="lazy">');
-    html = html.replace(/(data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)/g, '<img src="$1" alt="Imagen" loading="lazy">');
-
-    // Encabezados
-    html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
-    html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
-    html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
-
-    // Bloques de código
-    html = html.replace(/```([a-z]*)\n([\s\S]*?)```/g, (m, lang, code) => {
-      return `
-        <div class="code-block-container">
-          <div class="code-block-header"><span>${lang || 'CODE'}</span><span>UTF-8</span></div>
-          <pre class="code-block-content"><code>${code.trim()}</code></pre>
-        </div>
-      `;
-    });
-
-    // Negrita y cursiva
-    html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/\*(.*?)\*/g, '<em>$1</em>');
-    html = html.replace(/`([^`]+)`/g, '<code style="background: var(--tag-bg); padding: 2px 6px; border-radius: 4px; font-family: var(--font-mono); font-size: 0.9em;">$1</code>');
-
-    // Wiki-Links bidireccionales ([[Nota]])
-    html = html.replace(/\[\[(.*?)\]\]/g, (match, title) => {
-      const cleanTitle = title.trim();
-      return `<a class="wiki-link" data-title="${cleanTitle}" title="Vincular con: ${cleanTitle}"><svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg><span>${cleanTitle}</span></a>`;
-    });
-
-    // Enlaces Markdown [texto](url) y URLs directas sin colisiones
-    const previewTokens = [];
-    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g, (match, label, url) => {
-      const idx = previewTokens.length;
-      const { element } = this.createLinkElement(url, label);
-      previewTokens.push(element.outerHTML);
-      return `___PREV_LINK_${idx}___`;
-    });
-    html = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, (match) => {
-      const idx = previewTokens.length;
-      previewTokens.push(match);
-      return `___PREV_LINK_${idx}___`;
-    });
-    html = html.replace(/(https?:\/\/[^\s<>"'\(\)]+)/gi, (rawUrl) => {
-      const { element, trailing } = this.createLinkElement(rawUrl);
-      const idx = previewTokens.length;
-      previewTokens.push(element.outerHTML);
-      return `___PREV_LINK_${idx}___` + (trailing || '');
-    });
-    previewTokens.forEach((token, idx) => {
-      html = html.replace(`___PREV_LINK_${idx}___`, token);
-    });
-
-    // Párrafos
-    html = html.split('\n\n').map(p => {
-      if (p.trim().startsWith('<h') || p.trim().startsWith('<div') || p.trim().startsWith('<pre') || p.trim().startsWith('<img')) {
-        return p;
-      }
-      return `<p>${p.replace(/\n/g, '<br>')}</p>`;
-    }).join('');
-
-    this.dom.renderedPreview.innerHTML = html;
-
-    // Conectar eventos click en enlaces wiki
-    this.dom.renderedPreview.querySelectorAll('.wiki-link').forEach(link => {
-      link.addEventListener('click', (e) => {
+    this.dom.editorBody.addEventListener('keydown', (e) => {
+      if (!this.wikiOpen) return;
+      const list = render();
+      if (e.key === 'ArrowDown') { e.preventDefault(); this.wikiIndex = (this.wikiIndex + 1) % Math.max(1, list.length); render(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); this.wikiIndex = (this.wikiIndex - 1 + Math.max(1, list.length)) % Math.max(1, list.length); render(); }
+      else if (e.key === 'Enter') {
         e.preventDefault();
-        const targetTitle = link.getAttribute('data-title');
-        this.navigateToWikiLink(targetTitle);
-      });
+        if (list.length > 0) this.insertWiki((list[this.wikiIndex] || list[0]).title);
+        else if (query.trim()) this.insertWiki(query.trim());
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.wikiOpen = false;
+        this.dom.wikiMenu.classList.remove('open');
+      }
     });
   }
 
-  navigateToWikiLink(title) {
-    if (!title) return;
-    const match = this.notes.find(n => (n.title || '').trim().toLowerCase() === title.trim().toLowerCase());
-    if (match) {
-      haptics.playSwitch();
-      this.selectNote(match.id);
-      this.switchView('editor');
-      this.showToast(`Navegando a: ${match.title}`);
-    } else {
-      haptics.playTap();
-      if (confirm(`El apunte "${title}" aún no existe. ¿Deseas crearlo ahora?`)) {
-        const sourceTitle = this.notes.find(n => n.id === this.activeNoteId)?.title || 'Apunte';
-        const newNote = {
-          id: `note_${Date.now()}`,
-          title: title.trim(),
-          type: 'idea',
-          color: 'amber',
-          isPinned: false,
-          cover: null,
-          tags: ['Conexiones'],
-          updatedAt: new Date().toISOString(),
-          content: `# ${title.trim()}\n\nNota enlazada desde [[${sourceTitle}]]`
-        };
-        this.notes.unshift(newNote);
-        this.saveLocalNotes();
-        firebaseSync.saveNoteLive(newNote, this.getActiveWorkspaceId());
-        this.renderNoteList();
-        this.selectNote(newNote.id);
-        this.switchView('editor');
-        this.showToast(`Apunte creado: ${title}`);
+  insertWiki(title) {
+    this.wikiOpen = false;
+    this.dom.wikiMenu.classList.remove('open');
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const r = sel.getRangeAt(0);
+    const node = r.startContainer;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const idx = node.textContent.slice(0, r.startOffset).lastIndexOf('[[');
+      if (idx !== -1) {
+        const rep = `[[${title}]] `;
+        node.textContent = node.textContent.slice(0, idx) + rep + node.textContent.slice(r.startOffset);
+        r.setStart(node, idx + rep.length);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
       }
     }
+    this.onNoteChanged();
   }
 
-  updateTelemetry() {
-    const text = this.getEditorContent();
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    const chars = text.length;
-    const readMins = Math.max(1, Math.ceil(words / 200));
-
-    this.dom.wordCountPill.textContent = `${words} palabras`;
-    this.dom.readTimePill.textContent = `${readMins} min lectura`;
-
-    document.getElementById('drawerWordCount').textContent = words;
-    document.getElementById('drawerCharCount').textContent = chars;
-    document.getElementById('drawerReadTime').textContent = `${readMins} min`;
-    document.getElementById('drawerTagCount').textContent = (this.notes.find(n => n.id === this.activeNoteId)?.tags || []).length;
-  }
-
-  openExportDrawer() {
-    this.dom.slideDrawer.classList.add('open');
-    this.dom.drawerBackdrop?.classList.add('open');
-    this.updateTelemetry();
-  }
-
-  closeExportDrawer() {
-    this.dom.slideDrawer.classList.remove('open');
-    this.dom.drawerBackdrop?.classList.remove('open');
-  }
-
-  getActiveNotes() {
-    return this.notes.filter(n => !n.isDeleted);
-  }
-
-  getDeletedNotes() {
-    return this.notes.filter(n => !!n.isDeleted);
-  }
-
-  escapeHtml(str) {
-    if (!str) return '';
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
-  }
-
-  updateTrashBadge() {
-    const deleted = this.getDeletedNotes();
-    const count = deleted.length;
-    if (this.dom.trashBadgeCount) {
-      this.dom.trashBadgeCount.textContent = count;
-      this.dom.trashBadgeCount.style.display = count > 0 ? 'inline-block' : 'none';
-    }
-    if (this.dom.btnEmptyTrash) {
-      this.dom.btnEmptyTrash.style.display = count > 0 ? 'inline-flex' : 'none';
+  stripTriggerChar(ch) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const r = sel.getRangeAt(0);
+    const node = r.startContainer;
+    if (node.nodeType === Node.TEXT_NODE && r.startOffset > 0 && node.textContent[r.startOffset - 1] === ch) {
+      const pos = r.startOffset;
+      node.textContent = node.textContent.slice(0, pos - 1) + node.textContent.slice(pos);
+      r.setStart(node, pos - 1);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
     }
   }
 
-  openTrashModal() {
-    this.renderTrashList();
-    this.dom.trashModal?.classList.add('open');
-  }
-
-  closeTrashModal() {
-    this.dom.trashModal?.classList.remove('open');
-  }
-
-  renderTrashList() {
-    if (!this.dom.trashList || !this.dom.trashEmptyState) return;
-    const deleted = this.getDeletedNotes();
-    this.updateTrashBadge();
-
-    if (deleted.length === 0) {
-      this.dom.trashEmptyState.style.display = 'flex';
-      this.dom.trashList.style.display = 'none';
-      this.dom.trashList.innerHTML = '';
-      return;
-    }
-
-    this.dom.trashEmptyState.style.display = 'none';
-    this.dom.trashList.style.display = 'flex';
-    this.dom.trashList.innerHTML = '';
-
-    deleted.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
-
-    deleted.forEach(note => {
-      const card = document.createElement('div');
-      card.className = 'trash-item-card';
-
-      const dateStr = note.deletedAt 
-        ? new Date(note.deletedAt).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-        : 'Reciente';
-
-      card.innerHTML = `
-        <div class="trash-item-info">
-          <span class="trash-item-title">${this.escapeHtml(note.title || 'Sin título')}</span>
-          <span class="trash-item-meta">Eliminado el ${dateStr}</span>
-        </div>
-        <div class="trash-item-actions">
-          <button class="btn-trash-action btn-restore-action" data-id="${note.id}" title="Restaurar apunte">
-            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.75" fill="none" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
-            <span>Restaurar</span>
-          </button>
-          <button class="btn-trash-action btn-purge-action" data-id="${note.id}" title="Eliminar para siempre">
-            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.75" fill="none" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-            <span>Borrar</span>
-          </button>
-        </div>
-      `;
-
-      card.querySelector('.btn-restore-action').addEventListener('click', () => {
-        haptics.playTap();
-        this.restoreNote(note.id);
-      });
-
-      card.querySelector('.btn-purge-action').addEventListener('click', () => {
-        haptics.playTap();
-        this.purgeNote(note.id);
-      });
-
-      this.dom.trashList.appendChild(card);
+  setupContextMenu() {
+    document.addEventListener('click', (e) => {
+      if (!this.dom.contextMenu.contains(e.target)) this.dom.contextMenu.classList.remove('open');
+    });
+    document.getElementById('ctxPin').addEventListener('click', () => {
+      if (this.contextNoteId) this.togglePin(this.contextNoteId);
+      this.dom.contextMenu.classList.remove('open');
+    });
+    document.getElementById('ctxArchive').addEventListener('click', () => {
+      if (this.contextNoteId) this.toggleArchive(this.contextNoteId);
+      this.dom.contextMenu.classList.remove('open');
+    });
+    document.getElementById('ctxDuplicate').addEventListener('click', () => {
+      if (this.contextNoteId) this.duplicateNote(this.contextNoteId);
+      this.dom.contextMenu.classList.remove('open');
+    });
+    document.getElementById('ctxExport').addEventListener('click', () => {
+      if (this.contextNoteId) this.exportNote(this.contextNoteId, 'md');
+      this.dom.contextMenu.classList.remove('open');
+    });
+    document.getElementById('ctxDelete').addEventListener('click', () => {
+      if (this.contextNoteId) this.moveToTrash(this.contextNoteId);
+      this.dom.contextMenu.classList.remove('open');
     });
   }
 
-  moveToTrash(noteId) {
-    const note = this.notes.find(n => n.id === noteId);
-    if (!note) return;
+  openContextMenu(e, id) {
+    e.preventDefault();
+    this.contextNoteId = id;
+    const note = this.notes.find(n => n.id === id);
+    document.getElementById('ctxPin').textContent = note?.isPinned ? 'Desfijar' : 'Fijar';
+    document.getElementById('ctxArchive').textContent = note?.isArchived ? 'Restaurar' : 'Archivar';
+    this.dom.contextMenu.classList.add('open');
+    this.dom.contextMenu.style.left = `${Math.min(window.innerWidth - 190, e.clientX)}px`;
+    this.dom.contextMenu.style.top = `${Math.min(window.innerHeight - 190, e.clientY)}px`;
+  }
 
+  /* Papelera */
+  updateTrashBadge() {
+    const count = this.getDeletedNotes().length;
+    this.dom.trashBadgeCount.textContent = String(count);
+    this.dom.trashBadgeCount.hidden = count === 0;
+    this.dom.btnEmptyTrash.hidden = count === 0;
+  }
+
+  moveToTrash(id) {
+    const note = this.notes.find(n => n.id === id);
+    if (!note) return;
     note.isDeleted = true;
     note.deletedAt = new Date().toISOString();
     note.isPinned = false;
-
-    this.saveLocalNotes();
-    firebaseSync.saveNote(note, this.getActiveWorkspaceId());
-
-    this.updateTrashBadge();
-    this.renderNoteList();
-
-    if (this.currentView === 'broadsheet') this.renderBroadsheet();
-    if (this.currentView === 'graph' && this.graph) this.graph.setData(this.getActiveNotes());
-
-    const active = this.getActiveNotes();
-    if (this.activeNoteId === noteId) {
-      if (active.length > 0) {
-        this.selectNote(active[0].id, false);
-      } else {
-        this.createNewNote();
+    note.pinned = false;
+    this.saveLocalCache();
+    firebaseSync.saveNote(note, this.getWorkspaceId());
+    this.renderSidebar();
+    if (this.currentView === 'cards') this.renderCards();
+    if (this.activeNoteId === id) {
+      const next = this.getLiveNotes()[0];
+      this.activeNoteId = next ? next.id : null;
+      if (this.currentView === 'editor') {
+        if (next) this.selectNote(next.id);
+        else this.showEmptyEditor();
       }
     }
-
-    this.showToast('Apunte movido a la papelera');
+    this.showToast('Movida a papelera');
   }
 
-  restoreNote(noteId) {
-    const note = this.notes.find(n => n.id === noteId);
-    if (!note) return;
-
-    note.isDeleted = false;
-    note.deletedAt = null;
-    note.updatedAt = new Date().toISOString();
-
-    this.saveLocalNotes();
-    firebaseSync.saveNote(note, this.getActiveWorkspaceId());
-
+  openTrash() {
+    const deleted = sortNotesByUpdated(this.getDeletedNotes());
     this.updateTrashBadge();
-    this.renderNoteList();
-    this.renderTrashList();
-    if (this.currentView === 'broadsheet') this.renderBroadsheet();
-    if (this.currentView === 'graph' && this.graph) this.graph.setData(this.getActiveNotes());
-
-    this.selectNote(note.id);
-    this.showToast('Apunte restaurado');
-  }
-
-  purgeNote(noteId) {
-    if (confirm('¿Eliminar este apunte definitivamente? No se podrá recuperar.')) {
-      this.notes = this.notes.filter(n => n.id !== noteId);
-      this.saveLocalNotes();
-      firebaseSync.deleteNote(noteId, this.getActiveWorkspaceId());
-      this.renderTrashList();
-      this.showToast('Apunte eliminado definitivamente');
+    this.dom.trashList.innerHTML = '';
+    if (deleted.length === 0) {
+      this.dom.trashEmpty.hidden = false;
+      this.dom.trashList.hidden = true;
+    } else {
+      this.dom.trashEmpty.hidden = true;
+      this.dom.trashList.hidden = false;
+      deleted.forEach(note => {
+        const row = document.createElement('div');
+        row.className = 'trash-row';
+        const d = note.deletedAt ? new Date(note.deletedAt).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : '';
+        row.innerHTML = `
+          <div class="trash-info">
+            <div class="trash-title">${this.escapeHtml(note.title || 'Sin título')}</div>
+            <div class="trash-date">${this.escapeHtml(d)}</div>
+          </div>
+          <div class="trash-btns">
+            <button type="button" class="btn-outline" data-act="restore">Restaurar</button>
+            <button type="button" class="btn-outline btn-danger-text" data-act="purge">Eliminar</button>
+          </div>
+        `;
+        row.querySelector('[data-act="restore"]').addEventListener('click', () => {
+          note.isDeleted = false;
+          note.isArchived = false;
+          note.deletedAt = null;
+          note.updatedAt = new Date().toISOString();
+          this.saveLocalCache();
+          firebaseSync.saveNote(note, this.getWorkspaceId());
+          this.renderSidebar();
+          if (this.currentView === 'cards') this.renderCards();
+          this.openTrash();
+        });
+        row.querySelector('[data-act="purge"]').addEventListener('click', async () => {
+          const ok = await this.showConfirm('Eliminar nota', 'No se puede deshacer.', 'Eliminar');
+          if (!ok) return;
+          this.notes = this.notes.filter(n => n.id !== note.id);
+          this.saveLocalCache();
+          firebaseSync.deleteNote(note.id, this.getWorkspaceId());
+          this.renderSidebar();
+          this.openTrash();
+        });
+        this.dom.trashList.appendChild(row);
+      });
     }
+    if (!this.dom.trashDialog.open) this.dom.trashDialog.showModal();
   }
 
-  emptyTrash() {
+  async emptyTrash() {
     const deleted = this.getDeletedNotes();
     if (deleted.length === 0) return;
-
-    if (confirm(`¿Vaciar la papelera? Se eliminarán definitivamente ${deleted.length} apunte(s).`)) {
-      const ws = this.getActiveWorkspaceId();
-      deleted.forEach(n => {
-        firebaseSync.deleteNote(n.id, ws);
-      });
-      this.notes = this.notes.filter(n => !n.isDeleted);
-      this.saveLocalNotes();
-      this.renderTrashList();
-      this.showToast('Papelera vaciada');
-    }
+    const ok = await this.showConfirm('Vaciar papelera', `Se eliminarán ${deleted.length} nota(s).`, 'Vaciar');
+    if (!ok) return;
+    const ws = this.getWorkspaceId();
+    deleted.forEach(n => firebaseSync.deleteNote(n.id, ws));
+    this.notes = this.notes.filter(n => !n.isDeleted);
+    this.saveLocalCache();
+    this.renderSidebar();
+    this.openTrash();
   }
 
-  deleteCurrentNote() {
-    const active = this.getActiveNotes();
-    if (active.length <= 1) {
-      this.showToast('Debes mantener al menos una nota activa.');
-      return;
-    }
-    haptics.playTap();
-    this.moveToTrash(this.activeNoteId);
-    this.closeExportDrawer();
-  }
-
-  exportCurrentNote(format) {
-    const note = this.notes.find(n => n.id === this.activeNoteId);
+  /* Exportación / Importación */
+  exportNote(id, fmt) {
+    const note = this.notes.find(n => n.id === id);
     if (!note) return;
-
-    haptics.playChime();
-    let content = '';
-    let mime = 'text/plain';
-    let filename = `${(note.title || 'nota').toLowerCase().replace(/\s+/g, '_')}`;
-
-    if (format === 'markdown') {
-      content = `# ${note.title}\n\n${note.content}`;
-      filename += '.md';
-    } else if (format === 'html') {
-      content = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${note.title}</title><style>body { font-family: -apple-system, system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.7; color: #1a1a1a; } h1 { font-family: Georgia, serif; font-size: 2.2rem; }</style></head><body><h1>${note.title}</h1>${this.dom.renderedPreview.innerHTML}</body></html>`;
-      mime = 'text/html';
-      filename += '.html';
+    const slug = (note.title || 'nota').toLowerCase().replace(/[^a-z0-9áéíóúñ_-]+/gi, '_') || 'nota';
+    let data = '';
+    let mime = 'text/plain;charset=utf-8';
+    let ext = 'md';
+    if (fmt === 'md') {
+      data = `# ${note.title}\n\n${note.content || ''}`;
+    } else {
+      ext = 'html';
+      mime = 'text/html;charset=utf-8';
+      const safeT = this.escapeHtml(note.title || 'Nota');
+      data = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${safeT}</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.7;color:#111827;background:#fff}img{max-width:100%}pre{background:#f3f4f6;padding:12px;border-radius:6px}</style></head><body><h1>${safeT}</h1><pre style="white-space:pre-wrap;background:none;padding:0;font-family:inherit">${this.escapeHtml(note.content || '')}</pre></body></html>`;
     }
+    this.downloadBlob(data, mime, `${slug}.${ext}`);
+  }
 
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
+  exportJSON() {
+    this.downloadBlob(JSON.stringify(this.notes, null, 2), 'application/json', `memora_${new Date().toISOString().slice(0, 10)}.json`);
+  }
+
+  downloadBlob(data, mime, filename) {
+    const url = URL.createObjectURL(new Blob([data], { type: mime }));
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
@@ -2973,648 +3144,880 @@ Escribe libremente aquí tu primer apunte o pensamiento.`
     this.showToast(`Descargado: ${filename}`);
   }
 
-  exportAllNotesJSON() {
-    haptics.playChime();
-    const dataStr = JSON.stringify(this.notes, null, 2);
-    const blob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `memora_cloud_backup_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    this.showToast('Copia JSON descargada');
+  async importMarkdownFiles(fileList) {
+    if (!fileList || fileList.length === 0) return;
+    let imported = 0;
+    for (const file of fileList) {
+      const text = await file.text();
+      const firstH1 = text.match(/^#\s+(.+)$/m);
+      const title = firstH1 ? firstH1[1].trim() : file.name.replace(/\.(md|markdown|txt)$/i, '');
+      const content = firstH1 ? text.replace(/^#\s+.+\r?\n?/, '').trim() : text.trim();
+      const note = {
+        id: `note_${Date.now()}_${imported}`,
+        title: title || 'Sin título',
+        type: 'research',
+        color: 'graphite',
+        cover: null,
+        isPinned: false,
+        isArchived: false,
+        tags: [],
+        content,
+        updatedAt: new Date().toISOString()
+      };
+      this.notes.unshift(note);
+      firebaseSync.saveNote(note, this.getWorkspaceId());
+      imported += 1;
+    }
+    this.saveLocalCache();
+    this.renderSidebar();
+    if (imported > 0) {
+      this.activeNoteId = this.notes[0].id;
+      if (this.currentView === 'cards') this.renderCards();
+      else this.openNoteInEditor(this.notes[0].id);
+      this.showToast(`${imported} nota(s) importada(s)`);
+    }
   }
 
-  showToast(message) {
-    const toast = document.createElement('div');
-    toast.className = 'toast-message';
-    toast.innerHTML = `
-      <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.5" fill="none"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-      <span>${message}</span>
-    `;
-    this.dom.toastContainer.appendChild(toast);
+  /* Preferencias y paneles */
+  loadPreferences() {
+    const savedTheme = localStorage.getItem(THEME_KEY) || 'dark';
+    this.setTheme(savedTheme === 'paper' ? 'light' : (['dark', 'light', 'sepia'].includes(savedTheme) ? savedTheme : 'dark'), false);
+    this.setFont(localStorage.getItem(FONT_KEY) || 'sans');
+    this.setSize(localStorage.getItem(SIZE_KEY) || 'normal');
+  }
+
+  setTheme(theme, notify = true) {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem(THEME_KEY, theme);
+    document.querySelectorAll('[data-theme].seg-btn').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-theme') === theme);
+    });
+    if (this.currentView === 'graph' && this.graph) this.graph.render();
+    if (this.inspectorOpen && this.miniGraph) this.miniGraph.render();
+    if (notify) this.showToast('Tema actualizado');
+  }
+
+  setFont(font) {
+    document.documentElement.setAttribute('data-font', font);
+    localStorage.setItem(FONT_KEY, font);
+    document.querySelectorAll('[data-font].seg-btn').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-font') === font);
+    });
+  }
+
+  setSize(size) {
+    const map = { small: '0.9rem', normal: '0.96rem', large: '1.1rem' };
+    document.documentElement.style.setProperty('--doc-size', map[size] || '0.96rem');
+    localStorage.setItem(SIZE_KEY, size);
+    document.querySelectorAll('[data-size].seg-btn').forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-size') === size);
+    });
+  }
+
+  restoreSidebar() {
+    const w = parseInt(localStorage.getItem(SIDEBAR_W_KEY) || '', 10);
+    if (w >= 210 && w <= 420) this.dom.sidebar.style.width = `${w}px`;
+    if (localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true' && window.innerWidth > 860) {
+      this.dom.appShell.classList.add('sidebar-collapsed');
+      this.dom.btnToggleSidebar.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  toggleSidebar() {
+    if (window.innerWidth <= 860) {
+      const open = this.dom.sidebar.classList.toggle('open');
+      this.dom.mobileBackdrop.hidden = !open;
+      this.dom.btnToggleSidebar.setAttribute('aria-expanded', String(open));
+      return;
+    }
+    const collapsed = this.dom.appShell.classList.toggle('sidebar-collapsed');
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed));
+    this.dom.btnToggleSidebar.setAttribute('aria-expanded', String(!collapsed));
+  }
+
+  closeMobileSidebar() {
+    this.dom.sidebar.classList.remove('open');
+    this.dom.mobileBackdrop.hidden = true;
+    if (window.innerWidth <= 860) this.dom.btnToggleSidebar.setAttribute('aria-expanded', 'false');
+  }
+
+  setupDialogFallbacks() {
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+    const outside = (e, d) => {
+      const r = d.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    document.querySelectorAll('dialog[closedby="any"]').forEach(d => {
+      let downOut = false;
+      d.addEventListener('pointerdown', (e) => { downOut = outside(e, d); });
+      d.addEventListener('pointerup', (e) => { if (downOut && outside(e, d)) d.close(); });
+    });
+  }
+
+  showConfirm(title, message, label = 'Confirmar') {
+    const d = this.dom.confirmDialog;
+    this.dom.confirmTitle.textContent = title;
+    this.dom.confirmMsg.textContent = message;
+    this.dom.confirmOk.textContent = label;
+    d.returnValue = '';
+    return new Promise((resolve) => {
+      d.addEventListener('close', () => {
+        const ok = d.returnValue === 'ok';
+        d.returnValue = '';
+        resolve(ok);
+      }, { once: true });
+      d.showModal();
+    });
+  }
+
+  showInputDialog(title, placeholder = '', value = '', okLabel = 'Guardar') {
+    const d = this.dom.inputDialog;
+    this.dom.inputTitle.textContent = title;
+    this.dom.inputField.placeholder = placeholder;
+    this.dom.inputField.value = value;
+    this.dom.inputOk.textContent = okLabel;
+    d.returnValue = '';
+    return new Promise((resolve) => {
+      d.addEventListener('close', () => {
+        const res = d.returnValue === 'ok' ? this.dom.inputField.value.trim() : null;
+        d.returnValue = '';
+        resolve(res);
+      }, { once: true });
+      d.showModal();
+      setTimeout(() => this.dom.inputField.focus(), 20);
+    });
+  }
+
+  showToast(msg) {
+    this.dom.toastHost.innerHTML = '';
+    const el = document.createElement('div');
+    el.className = 'toast-msg';
+    el.textContent = String(msg);
+    this.dom.toastHost.appendChild(el);
     setTimeout(() => {
-      toast.style.opacity = '0';
-      toast.style.transition = 'opacity 200ms ease';
-      setTimeout(() => toast.remove(), 200);
-    }, 2400);
+      if (!el.isConnected) return;
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 160ms ease';
+      setTimeout(() => el.remove(), 160);
+    }, 2000);
   }
 
-  setupTabIndicator() {
-    this.updateTabIndicator();
-    window.addEventListener('resize', () => this.updateTabIndicator());
-    setTimeout(() => this.updateTabIndicator(), 60);
+  escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = String(str ?? '');
+    return div.innerHTML;
   }
 
-  updateTabIndicator() {
-    const activeTab = document.querySelector('.view-tab.active');
-    const indicator = document.getElementById('viewTabIndicator');
-    if (!activeTab || !indicator) return;
-    indicator.style.width = `${activeTab.offsetWidth}px`;
-    indicator.style.transform = `translate3d(${activeTab.offsetLeft}px, 0, 0)`;
-  }
-
-  setupCardTilt(card) {
-    card.addEventListener('mousemove', (e) => {
-      const rect = card.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const centerX = rect.width / 2;
-      const centerY = rect.height / 2;
-      const rotateX = ((y - centerY) / centerY) * -6;
-      const rotateY = ((x - centerX) / centerX) * 6;
-      card.style.transform = `perspective(800px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) translateY(-2px)`;
-      card.style.setProperty('--mouse-x', `${x}px`);
-      card.style.setProperty('--mouse-y', `${y}px`);
-    });
-
-    card.addEventListener('mouseleave', () => {
-      card.style.transform = 'perspective(800px) rotateX(0deg) rotateY(0deg) translateY(0)';
-    });
-  }
-
-  setupFloatingToolbar() {
-    const toolbar = document.getElementById('floatingToolbar');
-    if (!toolbar) return;
-
-    const updatePosition = () => {
-      if (this.currentView !== 'editor') {
-        toolbar.classList.remove('visible');
-        return;
-      }
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || !sel.rangeCount) {
-        toolbar.classList.remove('visible');
-        return;
-      }
-
-      const range = sel.getRangeAt(0);
-      if (!this.dom.editorBody.contains(range.commonAncestorContainer)) {
-        toolbar.classList.remove('visible');
-        return;
-      }
-
-      const text = sel.toString().trim();
-      if (text.length === 0) {
-        toolbar.classList.remove('visible');
-        return;
-      }
-
-      const rect = range.getBoundingClientRect();
-      toolbar.classList.add('visible');
-      const top = Math.max(10, rect.top - 46);
-      const left = Math.max(10, Math.min(window.innerWidth - 240, rect.left + (rect.width / 2) - 100));
-      toolbar.style.top = `${top}px`;
-      toolbar.style.left = `${left}px`;
+  bindDOM() {
+    this.dom = {
+      appShell: document.getElementById('appShell'),
+      sidebar: document.getElementById('sidebar'),
+      sidebarResizer: document.getElementById('sidebarResizer'),
+      mobileBackdrop: document.getElementById('mobileBackdrop'),
+      btnCollapseSidebar: document.getElementById('btnCollapseSidebar'),
+      btnToggleSidebar: document.getElementById('btnToggleSidebar'),
+      topbarSearchWrap: document.getElementById('topbarSearchWrap'),
+      globalSearch: document.getElementById('globalSearch'),
+      btnClearSearch: document.getElementById('btnClearSearch'),
+      breadcrumbWrap: document.getElementById('breadcrumbWrap'),
+      breadcrumbRoot: document.getElementById('breadcrumbRoot'),
+      breadcrumbActive: document.getElementById('breadcrumbActive'),
+      navAll: document.getElementById('navAll'),
+      navToday: document.getElementById('navToday'),
+      navTasks: document.getElementById('navTasks'),
+      navTable: document.getElementById('navTable'),
+      navKanban: document.getElementById('navKanban'),
+      navCalendar: document.getElementById('navCalendar'),
+      navProgress: document.getElementById('navProgress'),
+      navQueries: document.getElementById('navQueries'),
+      navCanvas: document.getElementById('navCanvas'),
+      navAutomations: document.getElementById('navAutomations'),
+      navArchive: document.getElementById('navArchive'),
+      btnOpenTemplates: document.getElementById('btnOpenTemplates'),
+      btnCaptureTemplate: document.getElementById('btnCaptureTemplate'),
+      btnCaptureVoice: document.getElementById('btnCaptureVoice'),
+      btnAttachOcr: document.getElementById('btnAttachOcr'),
+      btnVoiceDictate: document.getElementById('btnVoiceDictate'),
+      voiceLiveStatus: document.getElementById('voiceLiveStatus'),
+      fileInputAttachOcr: document.getElementById('fileInputAttachOcr'),
+      attachmentsSection: document.getElementById('attachmentsSection'),
+      attachmentsList: document.getElementById('attachmentsList'),
+      tableView: document.getElementById('tableView'),
+      kanbanView: document.getElementById('kanbanView'),
+      calendarView: document.getElementById('calendarView'),
+      progressView: document.getElementById('progressView'),
+      queriesView: document.getElementById('queriesView'),
+      canvasView: document.getElementById('canvasView'),
+      automationsView: document.getElementById('automationsView'),
+      setSttEngine: document.getElementById('setSttEngine'),
+      setOcrEndpoint: document.getElementById('setOcrEndpoint'),
+      setR2Endpoint: document.getElementById('setR2Endpoint'),
+      tasksProgressStrip: document.getElementById('tasksProgressStrip'),
+      inspStatusSelect: document.getElementById('inspStatusSelect'),
+      inspPrioritySelect: document.getElementById('inspPrioritySelect'),
+      inspDueDateInput: document.getElementById('inspDueDateInput'),
+      btnSaveAsTemplate: document.getElementById('btnSaveAsTemplate'),
+      templatesDialog: document.getElementById('templatesDialog'),
+      templatesList: document.getElementById('templatesList'),
+      btnNewTemplate: document.getElementById('btnNewTemplate'),
+      btnCloseTemplates: document.getElementById('btnCloseTemplates'),
+      countAll: document.getElementById('countAll'),
+      countTasks: document.getElementById('countTasks'),
+      countArchive: document.getElementById('countArchive'),
+      tagTree: document.getElementById('tagTree'),
+      btnAddTagSidebar: document.getElementById('btnAddTagSidebar'),
+      btnNewNoteSidebar: document.getElementById('btnNewNoteSidebar'),
+      notesSectionLabel: document.getElementById('notesSectionLabel'),
+      notesLoadingStatus: document.getElementById('notesLoadingStatus'),
+      notesList: document.getElementById('notesList'),
+      authLoadingStatus: document.getElementById('authLoadingStatus'),
+      authSlot: document.getElementById('authSlot'),
+      authSkeleton: document.getElementById('authSkeleton'),
+      btnGoogleSignIn: document.getElementById('btnGoogleSignIn'),
+      authUserRow: document.getElementById('authUserRow'),
+      userAvatarImg: document.getElementById('userAvatarImg'),
+      userAvatarFallback: document.getElementById('userAvatarFallback'),
+      userDisplayName: document.getElementById('userDisplayName'),
+      btnSignOut: document.getElementById('btnSignOut'),
+      btnOpenTrash: document.getElementById('btnOpenTrash'),
+      trashBadgeCount: document.getElementById('trashBadgeCount'),
+      btnOpenSettings: document.getElementById('btnOpenSettings'),
+      tabCards: document.getElementById('tabCards'),
+      tabEditor: document.getElementById('tabEditor'),
+      btnOpenGraph: document.getElementById('btnOpenGraph'),
+      btnOpenShare: document.getElementById('btnOpenShare'),
+      shareDialog: document.getElementById('shareDialog'),
+      btnCloseShare: document.getElementById('btnCloseShare'),
+      shareRoleSel: document.getElementById('shareRoleSel'),
+      shareExpirySel: document.getElementById('shareExpirySel'),
+      btnCreateShareLink: document.getElementById('btnCreateShareLink'),
+      shareCreatedBox: document.getElementById('shareCreatedBox'),
+      shareCreatedUrl: document.getElementById('shareCreatedUrl'),
+      btnCopyShareUrl: document.getElementById('btnCopyShareUrl'),
+      shareOpenPreview: document.getElementById('shareOpenPreview'),
+      activeSharesList: document.getElementById('activeSharesList'),
+      e2eeStatusText: document.getElementById('e2eeStatusText'),
+      btnEnableE2EE: document.getElementById('btnEnableE2EE'),
+      btnLockVault: document.getElementById('btnLockVault'),
+      btnDisableE2EE: document.getElementById('btnDisableE2EE'),
+      e2eeSetupDialog: document.getElementById('e2eeSetupDialog'),
+      e2eeSetupForm: document.getElementById('e2eeSetupForm'),
+      e2eePassInput: document.getElementById('e2eePassInput'),
+      e2eePassConfirm: document.getElementById('e2eePassConfirm'),
+      e2eeRecoveryBox: document.getElementById('e2eeRecoveryBox'),
+      e2eeRecoveryCode: document.getElementById('e2eeRecoveryCode'),
+      btnDownloadRecovery: document.getElementById('btnDownloadRecovery'),
+      btnCancelE2EE: document.getElementById('btnCancelE2EE'),
+      vaultUnlockDialog: document.getElementById('vaultUnlockDialog'),
+      vaultUnlockForm: document.getElementById('vaultUnlockForm'),
+      unlockSecretInput: document.getElementById('unlockSecretInput'),
+      unlockErrorMsg: document.getElementById('unlockErrorMsg'),
+      btnToggleInspector: document.getElementById('btnToggleInspector'),
+      btnTopNewNote: document.getElementById('btnTopNewNote'),
+      btnOverflow: document.getElementById('btnOverflow'),
+      overflowPopover: document.getElementById('overflowPopover'),
+      colorPopover: document.getElementById('colorPopover'),
+      popoverSwatches: document.getElementById('popoverSwatches'),
+      syncLabel: document.getElementById('syncLabel'),
+      cardsView: document.getElementById('cardsView'),
+      captureShell: document.getElementById('captureShell'),
+      captureCollapsed: document.getElementById('captureCollapsed'),
+      btnOpenCapture: document.getElementById('btnOpenCapture'),
+      btnCaptureChecklist: document.getElementById('btnCaptureChecklist'),
+      btnCaptureNote: document.getElementById('btnCaptureNote'),
+      captureForm: document.getElementById('captureForm'),
+      captureTitle: document.getElementById('captureTitle'),
+      captureBody: document.getElementById('captureBody'),
+      captureTag: document.getElementById('captureTag'),
+      captureSwatches: document.getElementById('captureSwatches'),
+      btnCaptureCancel: document.getElementById('btnCaptureCancel'),
+      cardsSkeleton: document.getElementById('cardsSkeleton'),
+      cardsEmpty: document.getElementById('cardsEmpty'),
+      cardsEmptyText: document.getElementById('cardsEmptyText'),
+      pinnedGroup: document.getElementById('pinnedGroup'),
+      pinnedGrid: document.getElementById('pinnedGrid'),
+      regularGroup: document.getElementById('regularGroup'),
+      regularGroupLabel: document.getElementById('regularGroupLabel'),
+      regularGrid: document.getElementById('regularGrid'),
+      writeView: document.getElementById('writeView'),
+      editorQuickForm: document.getElementById('editorQuickForm'),
+      editorQuickInput: document.getElementById('editorQuickInput'),
+      editorLoadingStatus: document.getElementById('editorLoadingStatus'),
+      editorSkeleton: document.getElementById('editorSkeleton'),
+      emptyStage: document.getElementById('emptyStage'),
+      btnEmptyNew: document.getElementById('btnEmptyNew'),
+      docContainer: document.getElementById('docContainer'),
+      coverBanner: document.getElementById('coverBanner'),
+      btnChangeCover: document.getElementById('btnChangeCover'),
+      btnRemoveCover: document.getElementById('btnRemoveCover'),
+      btnToggleCover: document.getElementById('btnToggleCover'),
+      btnAddTagTrigger: document.getElementById('btnAddTagTrigger'),
+      titleInput: document.getElementById('editorTitle'),
+      tagsContainer: document.getElementById('tagsContainer'),
+      docUpdatedLine: document.getElementById('docUpdatedLine'),
+      editorBody: document.getElementById('editorBody'),
+      backlinksSection: document.getElementById('backlinksSection'),
+      backlinksList: document.getElementById('backlinksList'),
+      inspectorBackdrop: document.getElementById('inspectorBackdrop'),
+      inspectorPanel: document.getElementById('inspectorPanel'),
+      btnCloseInspector: document.getElementById('btnCloseInspector'),
+      inspectorSwatches: document.getElementById('inspectorSwatches'),
+      inspStateLabel: document.getElementById('inspStateLabel'),
+      btnInspPin: document.getElementById('btnInspPin'),
+      btnInspArchive: document.getElementById('btnInspArchive'),
+      inspBacklinks: document.getElementById('inspBacklinks'),
+      miniGraphCanvas: document.getElementById('miniGraphCanvas'),
+      btnInspOpenGraph: document.getElementById('btnInspOpenGraph'),
+      drawerTypeRow: document.getElementById('drawerTypeRow'),
+      statWords: document.getElementById('statWords'),
+      statRead: document.getElementById('statRead'),
+      tasksView: document.getElementById('tasksView'),
+      btnToggleDoneTasks: document.getElementById('btnToggleDoneTasks'),
+      tasksList: document.getElementById('tasksList'),
+      graphView: document.getElementById('graphView'),
+      graphCanvas: document.getElementById('graphCanvas'),
+      fileInputImage: document.getElementById('fileInputImage'),
+      fileImportMD: document.getElementById('fileImportMD'),
+      selectionBar: document.getElementById('selectionBar'),
+      contextMenu: document.getElementById('contextMenu'),
+      slashMenu: document.getElementById('slashMenu'),
+      wikiMenu: document.getElementById('wikiMenu'),
+      btnExitZen: document.getElementById('btnExitZen'),
+      toastHost: document.getElementById('toastHost'),
+      settingsDialog: document.getElementById('settingsDialog'),
+      btnCloseSettings: document.getElementById('btnCloseSettings'),
+      settingsLoggedOut: document.getElementById('settingsLoggedOut'),
+      settingsLoggedIn: document.getElementById('settingsLoggedIn'),
+      btnSettingsSignIn: document.getElementById('btnSettingsSignIn'),
+      btnSettingsSignOut: document.getElementById('btnSettingsSignOut'),
+      btnForceSync: document.getElementById('btnForceSync'),
+      settingsUserName: document.getElementById('settingsUserName'),
+      settingsUserEmail: document.getElementById('settingsUserEmail'),
+      trashDialog: document.getElementById('trashDialog'),
+      btnCloseTrash: document.getElementById('btnCloseTrash'),
+      btnEmptyTrash: document.getElementById('btnEmptyTrash'),
+      trashEmpty: document.getElementById('trashEmpty'),
+      trashList: document.getElementById('trashList'),
+      confirmDialog: document.getElementById('confirmDialog'),
+      confirmTitle: document.getElementById('confirmTitle'),
+      confirmMsg: document.getElementById('confirmMsg'),
+      confirmOk: document.getElementById('confirmOk'),
+      inputDialog: document.getElementById('inputDialog'),
+      inputTitle: document.getElementById('inputTitle'),
+      inputField: document.getElementById('inputField'),
+      inputOk: document.getElementById('inputOk'),
+      btnOpenHistory: document.getElementById('btnOpenHistory'),
+      historyDialog: document.getElementById('historyDialog'),
+      btnCloseHistory: document.getElementById('btnCloseHistory'),
+      historyEmpty: document.getElementById('historyEmpty'),
+      historyList: document.getElementById('historyList'),
+      btnDeleteAccount: document.getElementById('btnDeleteAccount'),
+      cardsSort: document.getElementById('cardsSort'),
+      cardsCountLabel: document.getElementById('cardsCountLabel'),
+      btnUndo: document.getElementById('btnUndo'),
+      btnRedo: document.getElementById('btnRedo'),
+      graphFilters: document.getElementById('graphFilters')
     };
 
-    document.addEventListener('selectionchange', () => {
-      updatePosition();
+    this.dom.btnCollapseSidebar.addEventListener('click', () => this.toggleSidebar());
+    this.dom.btnToggleSidebar.addEventListener('click', () => this.toggleSidebar());
+    this.dom.mobileBackdrop.addEventListener('click', () => this.closeMobileSidebar());
+
+    this.dom.globalSearch.addEventListener('input', () => {
+      this.searchQuery = this.dom.globalSearch.value.trim();
+      this.dom.btnClearSearch.hidden = !this.searchQuery;
+      this.renderNotesList(this.getLiveNotes());
+      if (this.currentView === 'cards') this.renderCards();
+      else if (this.currentView === 'table') this.renderTableViewHost();
+      else if (this.currentView === 'kanban') this.renderKanbanViewHost();
+    });
+    this.dom.btnClearSearch.addEventListener('click', () => {
+      this.dom.globalSearch.value = '';
+      this.searchQuery = '';
+      this.dom.btnClearSearch.hidden = true;
+      this.renderNotesList(this.getLiveNotes());
+      if (this.currentView === 'cards') this.renderCards();
+      else if (this.currentView === 'table') this.renderTableViewHost();
+      else if (this.currentView === 'kanban') this.renderKanbanViewHost();
+      this.dom.globalSearch.focus();
     });
 
-    toolbar.querySelectorAll('.float-tool-btn').forEach(btn => {
-      btn.addEventListener('mousedown', (e) => {
+    this.dom.breadcrumbRoot.addEventListener('click', () => this.switchView('cards'));
+
+    this.dom.navAll.addEventListener('click', () => {
+      this.sidebarScope = 'all';
+      this.selectedTag = null;
+      this.renderSidebar();
+      this.switchView('cards');
+      if (window.innerWidth <= 860) this.closeMobileSidebar();
+    });
+    this.dom.navToday.addEventListener('click', () => this.openTodayNote());
+    this.dom.navTasks.addEventListener('click', () => {
+      this.sidebarScope = 'tasks';
+      this.switchView('tasks');
+      if (window.innerWidth <= 860) this.closeMobileSidebar();
+    });
+    const navViewClick = (el, viewName) => {
+      el.addEventListener('click', () => {
+        this.sidebarScope = 'all';
+        this.switchView(viewName);
+        if (window.innerWidth <= 860) this.closeMobileSidebar();
+      });
+    };
+    navViewClick(this.dom.navTable, 'table');
+    navViewClick(this.dom.navKanban, 'kanban');
+    navViewClick(this.dom.navCalendar, 'calendar');
+    navViewClick(this.dom.navProgress, 'progress');
+    navViewClick(this.dom.navQueries, 'queries');
+    navViewClick(this.dom.navCanvas, 'canvas');
+    navViewClick(this.dom.navAutomations, 'automations');
+    this.dom.btnCaptureVoice.addEventListener('click', () => this.toggleVoiceDictation('capture'));
+    this.dom.btnVoiceDictate.addEventListener('click', () => this.toggleVoiceDictation('editor'));
+    this.dom.btnAttachOcr.addEventListener('click', () => this.dom.fileInputAttachOcr.click());
+    this.dom.fileInputAttachOcr.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) this.handleAttachOcrFile(f);
+      e.target.value = '';
+    });
+    this.dom.setSttEngine.value = getSttEngine();
+    this.dom.setOcrEndpoint.value = getOcrEndpoint();
+    this.dom.setR2Endpoint.value = getR2Endpoint();
+    this.dom.setSttEngine.addEventListener('change', () => setSttEngine(this.dom.setSttEngine.value));
+    this.dom.setOcrEndpoint.addEventListener('change', () => setOcrEndpoint(this.dom.setOcrEndpoint.value));
+    this.dom.setR2Endpoint.addEventListener('change', () => setR2Endpoint(this.dom.setR2Endpoint.value));
+    this.refreshAttachmentsIndex();
+    this.dom.btnOpenTemplates.addEventListener('click', () => {
+      if (window.innerWidth <= 860) this.closeMobileSidebar();
+      this.openTemplatesDialog();
+    });
+    this.dom.btnCaptureTemplate.addEventListener('click', () => this.openTemplatesDialog());
+    this.dom.btnCloseTemplates.addEventListener('click', () => this.dom.templatesDialog.close());
+    this.dom.btnNewTemplate.addEventListener('click', () => {
+      this.dom.templatesDialog.close();
+      this.createNoteWithMeta({ title: 'Nueva plantilla', isTemplate: true, content: '## Sección\n- [ ] Tarea' });
+      this.showToast('Editando plantilla');
+    });
+    this.dom.btnSaveAsTemplate.addEventListener('click', () => {
+      if (this.activeNoteId) this.saveNoteAsTemplate(this.activeNoteId);
+    });
+    this.dom.inspStatusSelect.addEventListener('change', () => {
+      if (this.activeNoteId) this.patchNoteMeta(this.activeNoteId, { status: this.dom.inspStatusSelect.value });
+    });
+    this.dom.inspPrioritySelect.addEventListener('change', () => {
+      if (this.activeNoteId) this.patchNoteMeta(this.activeNoteId, { priority: this.dom.inspPrioritySelect.value });
+    });
+    this.dom.inspDueDateInput.addEventListener('change', () => {
+      if (this.activeNoteId) this.patchNoteMeta(this.activeNoteId, { dueDate: this.dom.inspDueDateInput.value || null });
+    });
+    this.dom.navArchive.addEventListener('click', () => {
+      this.sidebarScope = 'archive';
+      this.selectedTag = null;
+      this.renderSidebar();
+      this.switchView('cards');
+      if (window.innerWidth <= 860) this.closeMobileSidebar();
+    });
+
+    this.dom.btnAddTagSidebar.addEventListener('click', async () => {
+      const raw = await this.showInputDialog('Nueva etiqueta', 'trabajo/backend', '', 'Crear');
+      const tag = normalizeTag(raw || '');
+      if (!tag) return;
+      this.createNewNote('Sin título', tag);
+    });
+    this.dom.btnNewNoteSidebar.addEventListener('click', () => this.createNewNote());
+    this.dom.btnTopNewNote.addEventListener('click', () => this.createNewNote());
+    this.dom.btnEmptyNew.addEventListener('click', () => this.createNewNote());
+
+    this.dom.btnOpenCapture.addEventListener('click', () => this.openCapture('note'));
+    this.dom.btnCaptureNote.addEventListener('click', () => this.openCapture('note'));
+    this.dom.btnCaptureChecklist.addEventListener('click', () => this.openCapture('checklist'));
+    this.dom.btnCaptureCancel.addEventListener('click', () => this.closeCapture());
+    this.dom.captureForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitCapture();
+    });
+    this.dom.captureForm.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); this.closeCapture(); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); this.submitCapture(); }
+    });
+
+    this.dom.editorQuickForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = this.dom.editorQuickInput.value.trim();
+      if (!val) return;
+      this.dom.editorQuickInput.value = '';
+      this.createNewNote(val);
+    });
+
+    this.dom.tabCards.addEventListener('click', () => {
+      if (this.sidebarScope === 'tasks') this.sidebarScope = 'all';
+      this.switchView('cards');
+    });
+    this.dom.tabEditor.addEventListener('click', () => {
+      if (this.sidebarScope === 'tasks') this.sidebarScope = 'all';
+      this.switchView('editor');
+    });
+    this.dom.btnOpenGraph.addEventListener('click', () => {
+      this.switchView(this.currentView === 'graph' ? 'cards' : 'graph');
+    });
+
+    this.dom.btnToggleInspector.addEventListener('click', () => this.toggleInspector());
+    this.dom.btnCloseInspector.addEventListener('click', () => this.toggleInspector());
+    this.dom.inspectorBackdrop.addEventListener('click', () => {
+      this.inspectorOpen = false;
+      this.updateInspectorVisibility();
+    });
+    this.dom.btnInspPin.addEventListener('click', () => {
+      if (this.activeNoteId) this.togglePin(this.activeNoteId);
+    });
+    this.dom.btnInspArchive.addEventListener('click', () => {
+      if (this.activeNoteId) this.toggleArchive(this.activeNoteId);
+    });
+    this.dom.btnInspOpenGraph.addEventListener('click', () => this.switchView('graph'));
+    document.getElementById('btnDeleteCurrent').addEventListener('click', () => {
+      if (this.activeNoteId) this.moveToTrash(this.activeNoteId);
+    });
+    this.dom.btnOpenHistory.addEventListener('click', () => this.openHistoryDialog());
+    this.dom.btnCloseHistory.addEventListener('click', () => this.dom.historyDialog.close());
+    this.dom.btnDeleteAccount.addEventListener('click', () => this.deleteAccountAndData());
+    this.dom.cardsSort.addEventListener('change', () => {
+      this.sortMode = this.dom.cardsSort.value || 'updated';
+      if (this.currentView === 'cards') this.renderCards();
+      this.renderNotesList(this.getLiveNotes());
+    });
+    this.dom.btnUndo.addEventListener('click', () => this.performUndo());
+    this.dom.btnRedo.addEventListener('click', () => this.performRedo());
+    this.dom.editorBody.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey && this.undoStack.canUndo(this.activeNoteId)) {
         e.preventDefault();
-        const format = btn.getAttribute('data-format');
-        this.applyFormat(format);
-        setTimeout(updatePosition, 20);
+        this.performUndo();
+      } else if ((k === 'y' || (k === 'z' && e.shiftKey)) && this.undoStack.canRedo(this.activeNoteId)) {
+        e.preventDefault();
+        this.performRedo();
+      }
+    });
+
+    this.dom.drawerTypeRow.querySelectorAll('.seg-btn').forEach(b => {
+      b.addEventListener('click', () => this.setNoteType(b.getAttribute('data-type')));
+    });
+
+    this.dom.btnToggleDoneTasks.addEventListener('click', () => {
+      this.showCompletedTasks = !this.showCompletedTasks;
+      this.dom.btnToggleDoneTasks.setAttribute('aria-pressed', String(this.showCompletedTasks));
+      this.dom.btnToggleDoneTasks.textContent = this.showCompletedTasks ? 'Ocultar completadas' : 'Mostrar completadas';
+      this.renderTasksView();
+    });
+
+    this.dom.btnToggleCover.addEventListener('click', () => this.toggleCover());
+    this.dom.btnChangeCover.addEventListener('click', () => this.changeCover());
+    this.dom.btnRemoveCover.addEventListener('click', () => this.toggleCover());
+    this.dom.btnAddTagTrigger.addEventListener('click', () => this.promptAddTag());
+
+    document.getElementById('mobNewNote').addEventListener('click', () => this.createNewNote());
+    document.getElementById('mobInsertImage').addEventListener('click', () => this.dom.fileInputImage.click());
+    document.querySelectorAll('.mob-btn[data-format]').forEach(b => {
+      b.addEventListener('click', () => {
+        if (this.currentView !== 'editor') this.switchView('editor');
+        this.applyFormat(b.getAttribute('data-format'));
       });
     });
-  }
 
-  setupContextMenu() {
-    const menu = document.getElementById('contextMenu');
-    if (!menu) return;
-
-    document.addEventListener('click', (e) => {
-      if (!menu.contains(e.target)) {
-        menu.classList.remove('open');
+    this.dom.titleInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); this.dom.editorBody.focus(); }
+    });
+    this.dom.titleInput.addEventListener('paste', (e) => {
+      e.preventDefault();
+      document.execCommand('insertText', false, (e.clipboardData?.getData('text/plain') || '').replace(/\r?\n/g, ' '));
+    });
+    this.dom.titleInput.addEventListener('input', () => this.onNoteChanged());
+    this.dom.editorBody.addEventListener('input', () => {
+      this.attachTaskListeners();
+      this.onNoteChanged();
+    });
+    this.dom.editorBody.addEventListener('click', (e) => {
+      const wl = e.target.closest('a.wiki-link');
+      if (wl) {
+        e.preventDefault();
+        const t = wl.getAttribute('data-title');
+        const found = this.getLiveNotes().find(n => (n.title || '').trim().toLowerCase() === (t || '').trim().toLowerCase());
+        if (found) { this.openNoteInEditor(found.id); return; }
+        this.showConfirm('Nota nueva', `¿Crear "${t}"?`, 'Crear').then(ok => {
+          if (!ok) return;
+          const src = this.notes.find(n => n.id === this.activeNoteId)?.title || '';
+          const n = { id: `note_${Date.now()}`, title: t, type: 'idea', color: 'graphite', cover: null, isPinned: false, isArchived: false, tags: [], content: src ? `Vinculada desde [[${src}]]` : '', updatedAt: new Date().toISOString() };
+          this.notes.unshift(n);
+          this.saveLocalCache();
+          firebaseSync.saveNote(n, this.getWorkspaceId());
+          this.renderSidebar();
+          this.openNoteInEditor(n.id);
+        });
+        return;
+      }
+      const ext = e.target.closest('a.editor-link');
+      if (ext && ext.href) {
+        e.preventDefault();
+        window.open(ext.href, '_blank', 'noopener,noreferrer');
       }
     });
-
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') menu.classList.remove('open');
-    });
-
-    document.getElementById('ctxPin')?.addEventListener('click', () => {
-      if (this.contextTargetNoteId) {
-        this.togglePinNote(this.contextTargetNoteId);
-        menu.classList.remove('open');
-      }
-    });
-
-    document.getElementById('ctxDuplicate')?.addEventListener('click', () => {
-      if (this.contextTargetNoteId) {
-        this.duplicateNote(this.contextTargetNoteId);
-        menu.classList.remove('open');
-      }
-    });
-
-    document.getElementById('ctxExport')?.addEventListener('click', () => {
-      if (this.contextTargetNoteId) {
-        this.selectNote(this.contextTargetNoteId);
-        this.exportCurrentNote('markdown');
-        menu.classList.remove('open');
-      }
-    });
-
-    document.getElementById('ctxDelete')?.addEventListener('click', () => {
-      if (this.contextTargetNoteId) {
-        this.selectNote(this.contextTargetNoteId);
-        this.deleteCurrentNote();
-        menu.classList.remove('open');
-      }
-    });
-  }
-
-  openContextMenu(e, noteId) {
-    e.preventDefault();
-    this.contextTargetNoteId = noteId;
-    const menu = document.getElementById('contextMenu');
-    if (!menu) return;
-
-    const targetNote = this.notes.find(n => n.id === noteId);
-    const pinLabel = document.getElementById('ctxPinLabel');
-    if (pinLabel && targetNote) {
-      pinLabel.textContent = targetNote.isPinned ? 'Desfijar apunte' : 'Fijar apunte';
-    }
-
-    haptics.playTap();
-    menu.classList.add('open');
-    const x = Math.min(window.innerWidth - 210, e.clientX);
-    const y = Math.min(window.innerHeight - 180, e.clientY);
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
-  }
-
-  togglePinNote(id) {
-    const note = this.notes.find(n => n.id === id);
-    if (!note) return;
-    note.isPinned = !note.isPinned;
-    note.pinned = note.isPinned;
-    note.updatedAt = new Date().toISOString();
-
-    // Reordenar en this.notes: mover a la cima de su grupo
-    const idx = this.notes.findIndex(n => n.id === id);
-    if (idx > -1) {
-      this.notes.splice(idx, 1);
-      if (note.isPinned) {
-        this.notes.unshift(note);
-      } else {
-        const firstRegular = this.notes.findIndex(n => !n.isPinned && !n.pinned);
-        if (firstRegular === -1) {
-          this.notes.push(note);
-        } else {
-          this.notes.splice(firstRegular, 0, note);
+    this.dom.editorBody.addEventListener('paste', (e) => {
+      for (const item of e.clipboardData?.items || []) {
+        if (item.type?.startsWith('image/')) {
+          e.preventDefault();
+          const f = item.getAsFile();
+          if (f) this.processImageFile(f);
+          return;
         }
       }
-    }
-
-    this.saveLocalNotes();
-    firebaseSync.saveNote(note, this.getActiveWorkspaceId());
-    this.renderNoteList();
-
-    if (this.activeNoteId === id) {
-      this.updateEditorPinButton(note.isPinned);
-    }
-
-    haptics.playTap();
-    this.showToast(note.isPinned ? 'Apunte fijado al inicio' : 'Apunte desfijado');
-  }
-
-  updateEditorPinButton(isPinned) {
-    const btn = document.getElementById('btnTogglePin');
-    if (btn) {
-      btn.classList.toggle('active', !!isPinned);
-      btn.title = isPinned ? 'Desfijar este apunte' : 'Fijar este apunte al inicio';
-      const label = btn.querySelector('span');
-      if (label) label.textContent = isPinned ? 'Fijado' : 'Fijar';
-      const svg = btn.querySelector('svg');
-      if (svg) svg.setAttribute('fill', isPinned ? 'currentColor' : 'none');
-    }
-  }
-
-  duplicateNote(id) {
-    const orig = this.notes.find(n => n.id === id);
-    if (!orig) return;
-    const dup = {
-      ...orig,
-      id: `note_${Date.now()}`,
-      title: `${orig.title || 'Apunte'} (Copia)`,
-      isPinned: false,
-      updatedAt: new Date().toISOString()
-    };
-    this.notes.unshift(dup);
-    this.saveLocalNotes();
-    firebaseSync.saveNote(dup, this.getActiveWorkspaceId());
-    this.renderNoteList();
-    this.selectNote(dup.id);
-    if (this.currentView === 'broadsheet') this.renderBroadsheet();
-    this.showToast('Nota duplicada');
-  }
-
-  // =========================================================================
-  // 1. Sidebar Quick Filter
-  // =========================================================================
-  setupSidebarFilter() {
-    const input = this.dom.sidebarQuickFilter;
-    const btnClear = this.dom.btnClearFilter;
-    if (!input) return;
-
-    input.addEventListener('input', () => {
-      this.sidebarFilterQuery = input.value.trim();
-      if (btnClear) {
-        btnClear.style.display = this.sidebarFilterQuery ? 'inline-block' : 'none';
-      }
-      this.renderNoteList();
+      // Pegar solo texto plano evita inyección de HTML/scripts externos
+      e.preventDefault();
+      const plain = e.clipboardData?.getData('text/plain') || '';
+      document.execCommand('insertText', false, plain);
     });
 
-    btnClear?.addEventListener('click', () => {
-      input.value = '';
-      this.sidebarFilterQuery = '';
-      btnClear.style.display = 'none';
-      this.renderNoteList();
-      input.focus();
+    this.dom.fileInputImage.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) this.processImageFile(f);
+      e.target.value = '';
     });
-  }
-
-  // =========================================================================
-  // 2. Modo Zen / Focus Typewriter (Ctrl+.)
-  // =========================================================================
-  setupZenMode() {
-    this.dom.btnToggleZen?.addEventListener('click', () => {
-      this.toggleZenMode();
+    this.dom.fileImportMD.addEventListener('change', (e) => {
+      this.importMarkdownFiles(e.target.files);
+      e.target.value = '';
     });
 
-    this.dom.btnExitZen?.addEventListener('click', () => {
-      this.toggleZenMode(false);
-    });
-
-    window.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === '.') {
-        e.preventDefault();
-        this.toggleZenMode();
-      } else if (e.key === 'Escape' && this.isZenMode) {
-        this.toggleZenMode(false);
-      }
-    });
-  }
-
-  toggleZenMode(forceState = null) {
-    this.isZenMode = forceState !== null ? forceState : !this.isZenMode;
-    document.body.classList.toggle('zen-mode', this.isZenMode);
-    haptics.playTap();
-
-    if (this.isZenMode) {
-      if (this.currentView !== 'editor') {
-        this.switchView('editor');
-      }
+    // Overflow popover actions
+    const closeOv = () => this.hidePopover(this.dom.overflowPopover);
+    document.getElementById('btnOvSettings').addEventListener('click', () => { closeOv(); this.dom.settingsDialog.showModal(); });
+    document.getElementById('btnOvSaveTemplate').addEventListener('click', () => { closeOv(); if (this.activeNoteId) this.saveNoteAsTemplate(this.activeNoteId); });
+    document.getElementById('btnOvShare').addEventListener('click', () => { closeOv(); this.openShareDialog(); });
+    document.getElementById('btnOvZen').addEventListener('click', () => {
+      closeOv();
+      this.isZenMode = true;
+      document.body.classList.add('zen-mode');
+      this.switchView('editor');
       this.dom.editorBody.focus();
-      this.showToast('Modo Zen activado (Ctrl+. o Esc para salir)');
-    } else {
-      this.showToast('Modo Zen desactivado');
-    }
-  }
-
-  // =========================================================================
-  // 3. Menú Slash (/) en el Editor
-  // =========================================================================
-  setupSlashMenu() {
-    const menu = this.dom.slashMenu;
-    const container = this.dom.slashMenuItems;
-    if (!menu || !container) return;
-
-    const COMMANDS = [
-      {
-        id: 'h1',
-        title: 'Título 1',
-        desc: 'Encabezado editorial principal',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M4 12h8M4 6v12M12 6v12M20 18h-4c0-4 4-3 4-6a3 3 0 1 0-6 0"/></svg>',
-        action: () => this.applyFormat('h1')
-      },
-      {
-        id: 'h2',
-        title: 'Título 2',
-        desc: 'Subtítulo de sección',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M4 12h8M4 6v12M12 6v12M21 18h-4c0-4 4-3 4-6a3 3 0 1 0-6 0"/></svg>',
-        action: () => this.applyFormat('h2')
-      },
-      {
-        id: 'task',
-        title: 'Lista de Tareas',
-        desc: 'Casilla interactiva para checklist',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
-        action: () => this.applyFormat('task')
-      },
-      {
-        id: 'code',
-        title: 'Bloque de Código',
-        desc: 'Fragmento con resaltado monoespaciado',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-        action: () => this.applyFormat('code')
-      },
-      {
-        id: 'callout',
-        title: 'Cita / Callout',
-        desc: 'Cuadro destacado con borde de color',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-        action: () => this.applyFormat('callout')
-      },
-      {
-        id: 'divider',
-        title: 'Divisor Horizontal',
-        desc: 'Línea sutil de separación',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><line x1="5" y1="12" x2="19" y2="12"/></svg>',
-        action: () => this.insertTextAtCursor('\n---\n')
-      },
-      {
-        id: 'image',
-        title: 'Subir Imagen',
-        desc: 'Cargar o arrastrar archivo visual',
-        icon: '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
-        action: () => this.dom.fileInputImage?.click()
-      }
-    ];
-
-    const renderItems = () => {
-      container.innerHTML = '';
-      COMMANDS.forEach((cmd, idx) => {
-        const item = document.createElement('div');
-        item.className = `slash-menu-item ${idx === this.slashMenuSelectedIndex ? 'selected' : ''}`;
-        item.innerHTML = `
-          <div class="slash-item-icon">${cmd.icon}</div>
-          <div class="slash-item-info">
-            <div class="slash-item-title">${cmd.title}</div>
-            <div class="slash-item-desc">${cmd.desc}</div>
-          </div>
-        `;
-        item.addEventListener('click', () => {
-          this.executeSlashCommand(cmd);
-        });
-        container.appendChild(item);
-      });
-    };
-
-    renderItems();
-
-    // Interceptar pulsación de teclado en el editor
-    this.dom.editorBody.addEventListener('keydown', (e) => {
-      if (this.slashMenuOpen) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          this.slashMenuSelectedIndex = (this.slashMenuSelectedIndex + 1) % COMMANDS.length;
-          renderItems();
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          this.slashMenuSelectedIndex = (this.slashMenuSelectedIndex - 1 + COMMANDS.length) % COMMANDS.length;
-          renderItems();
-          return;
-        }
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          this.executeSlashCommand(COMMANDS[this.slashMenuSelectedIndex]);
-          return;
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          this.closeSlashMenu();
-          return;
-        }
-      }
-
-      if (e.key === '/' && !this.slashMenuOpen && !this.wikiMenuOpen) {
-        setTimeout(() => this.openSlashMenu(), 15);
-      }
+    });
+    document.getElementById('btnOvExportMD').addEventListener('click', () => { closeOv(); if (this.activeNoteId) this.exportNote(this.activeNoteId, 'md'); });
+    document.getElementById('btnOvExportAllMD').addEventListener('click', () => { closeOv(); this.exportAllMarkdown(); });
+    document.getElementById('btnOvExportHTML').addEventListener('click', () => { closeOv(); if (this.activeNoteId) this.exportNote(this.activeNoteId, 'html'); });
+    document.getElementById('btnOvExportJSON').addEventListener('click', () => { closeOv(); this.exportJSON(); });
+    document.getElementById('btnOvImportMD').addEventListener('click', () => { closeOv(); this.dom.fileImportMD.click(); });
+    document.getElementById('btnOvPrint').addEventListener('click', () => {
+      closeOv();
+      if (this.currentView !== 'editor') this.switchView('editor');
+      setTimeout(() => window.print(), 60);
     });
 
-    document.addEventListener('click', (e) => {
-      if (!menu.contains(e.target) && e.target !== this.dom.editorBody) {
-        this.closeSlashMenu();
-      }
-    });
-  }
-
-  openSlashMenu() {
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    const menu = this.dom.slashMenu;
-    if (!menu) return;
-
-    this.slashMenuOpen = true;
-    this.slashMenuSelectedIndex = 0;
-    menu.classList.add('open');
-
-    const top = Math.min(window.innerHeight - 340, Math.max(10, rect.bottom + 6));
-    const left = Math.min(window.innerWidth - 280, Math.max(10, rect.left));
-    menu.style.top = `${top}px`;
-    menu.style.left = `${left}px`;
-  }
-
-  closeSlashMenu() {
-    this.slashMenuOpen = false;
-    this.dom.slashMenu?.classList.remove('open');
-  }
-
-  executeSlashCommand(cmd) {
-    haptics.playTap();
-    this.closeSlashMenu();
-    this.removeTriggerChar('/');
-    cmd.action();
-  }
-
-  removeTriggerChar(char) {
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    const node = range.startContainer;
-    if (node && node.nodeType === Node.TEXT_NODE) {
-      const pos = range.startOffset;
-      const text = node.textContent;
-      if (pos > 0 && text[pos - 1] === char) {
-        node.textContent = text.slice(0, pos - 1) + text.slice(pos);
-        range.setStart(node, pos - 1);
-        range.setEnd(node, pos - 1);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    }
-  }
-
-  insertTextAtCursor(text) {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      const range = sel.getRangeAt(0);
-      range.deleteContents();
-      const node = document.createTextNode(text);
-      range.insertNode(node);
-      range.setStartAfter(node);
-      range.setEndAfter(node);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } else {
-      this.dom.editorBody.appendChild(document.createTextNode(text));
-    }
-    this.onNoteChanged();
-    this.updateTelemetry();
-  }
-
-  // =========================================================================
-  // 4. Wiki-Links Autocomplete ([[ en el Editor)
-  // =========================================================================
-  setupWikiLinks() {
-    const menu = this.dom.wikiLinkMenu;
-    const list = this.dom.wikiMenuList;
-    if (!menu || !list) return;
-
-    let searchFilter = '';
-
-    const renderWikiList = () => {
-      list.innerHTML = '';
-      const availableNotes = this.notes.filter(n => n.id !== this.activeNoteId);
-      const matched = availableNotes.filter(n => {
-        if (!searchFilter) return true;
-        return (n.title || '').toLowerCase().includes(searchFilter.toLowerCase());
+    // Fallback para popover si el navegador no implementa popovertarget
+    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      this.dom.btnOverflow.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.dom.overflowPopover.classList.toggle(':popover-open');
+        const r = this.dom.btnOverflow.getBoundingClientRect();
+        this.dom.overflowPopover.style.top = `${r.bottom + 6}px`;
+        this.dom.overflowPopover.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
       });
+    }
 
-      if (matched.length === 0) {
-        const empty = document.createElement('div');
-        empty.style.cssText = 'padding: 8px 10px; font-size: 0.75rem; color: var(--text-muted);';
-        empty.textContent = searchFilter.trim()
-          ? `Presiona Enter para crear apunte "${searchFilter.trim()}"...`
-          : 'No hay más notas disponibles para vincular.';
-        list.appendChild(empty);
+    this.dom.btnOpenShare.addEventListener('click', () => this.openShareDialog());
+    this.dom.btnCloseShare.addEventListener('click', () => this.dom.shareDialog.close());
+    this.dom.btnCreateShareLink.addEventListener('click', async () => {
+      const note = this.notes.find(n => n.id === this.shareTargetNoteId && !n.isDeleted);
+      if (!note) return;
+      const role = this.dom.shareRoleSel.value;
+      const days = Number(this.dom.shareExpirySel.value || 0);
+      const res = await createEncryptedShare({
+        note,
+        role,
+        expiresDays: days,
+        ownerId: this.getWorkspaceId(),
+        saveRemote: (rec) => firebaseSync.saveShareDoc(rec)
+      });
+      this.dom.shareCreatedUrl.value = res.url;
+      this.dom.shareOpenPreview.href = res.url;
+      this.dom.shareCreatedBox.hidden = false;
+      this.renderActiveSharesList(note.id);
+      this.showToast(role === 'editor' ? 'Enlace de editor cifrado creado' : 'Enlace de solo lectura creado');
+    });
+    this.dom.btnCopyShareUrl.addEventListener('click', () => {
+      navigator.clipboard?.writeText(this.dom.shareCreatedUrl.value).catch(() => {});
+      this.showToast('Enlace copiado');
+    });
+
+    this.dom.btnEnableE2EE.addEventListener('click', () => {
+      this.dom.e2eeSetupForm.reset();
+      this.dom.e2eeRecoveryBox.hidden = true;
+      this.dom.e2eeSetupDialog.showModal();
+    });
+    this.dom.btnCancelE2EE.addEventListener('click', () => this.dom.e2eeSetupDialog.close());
+    this.dom.btnDownloadRecovery.addEventListener('click', () => {
+      this.downloadBlob(`Clave de recuperación Cynthia E2EE:\n${this.dom.e2eeRecoveryCode.value}\n`, 'text/plain;charset=utf-8', 'cynthia-recuperacion-e2ee.txt');
+    });
+    this.dom.e2eeSetupForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p1 = this.dom.e2eePassInput.value;
+      const p2 = this.dom.e2eePassConfirm.value;
+      if (p1 !== p2) {
+        this.showToast('Las frases no coinciden');
         return;
       }
+      const { dek, recoveryCode, meta } = await createVaultBundle(p1);
+      this.vaultDek = dek;
+      this.vaultMeta = meta;
+      firebaseSync.setNoteEncryptor((n) => encryptNoteForStorage(n, this.vaultDek));
+      localStorage.setItem(this.getVaultMetaKey(), JSON.stringify(meta));
+      if (this.currentUser) firebaseSync.saveVaultMeta(this.getWorkspaceId(), meta).catch(() => {});
+      await this.saveLocalCacheEncrypted();
+      if (this.currentUser) {
+        const encNotes = await Promise.all(this.notes.map(n => encryptNoteForStorage(n, dek)));
+        firebaseSync.uploadNotesBatch(encNotes, this.getWorkspaceId()).catch(() => {});
+      }
+      this.dom.e2eeRecoveryCode.value = recoveryCode;
+      this.dom.e2eeRecoveryBox.hidden = false;
+      this.syncE2EEUI();
+      this.showToast('Bóveda cifrada activada (guarda tu clave de recuperación)');
+    });
+    this.dom.btnLockVault.addEventListener('click', () => {
+      this.vaultDek = null;
+      firebaseSync.setNoteEncryptor(null);
+      this.syncE2EEUI();
+      this.dom.settingsDialog.close();
+      this.dom.unlockErrorMsg.hidden = true;
+      this.dom.unlockSecretInput.value = '';
+      this.dom.vaultUnlockDialog.showModal();
+    });
+    this.dom.btnDisableE2EE.addEventListener('click', async () => {
+      const ok = await this.showConfirm('Desactivar cifrado', 'Las notas volverán a guardarse sin cifrado E2EE en este espacio.', 'Desactivar');
+      if (!ok) return;
+      this.vaultDek = null;
+      this.vaultMeta = null;
+      localStorage.removeItem(this.getVaultMetaKey());
+      this.saveLocalCache();
+      this.syncE2EEUI();
+      this.showToast('Cifrado desactivado');
+    });
+    this.dom.vaultUnlockForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const secret = this.dom.unlockSecretInput.value.trim();
+      const meta = this.vaultMeta || this.loadVaultMetaLocal();
+      let dek = null;
+      try {
+        dek = await unlockVaultWithPassphrase(meta, secret);
+      } catch {
+        try {
+          dek = await unlockVaultWithRecovery(meta, secret);
+        } catch {
+          this.dom.unlockErrorMsg.textContent = 'Frase o clave de recuperación incorrecta.';
+          this.dom.unlockErrorMsg.hidden = false;
+          return;
+        }
+      }
+      this.vaultDek = dek;
+      firebaseSync.setNoteEncryptor((n) => encryptNoteForStorage(n, this.vaultDek));
+      this.notes = await Promise.all(this.notes.map(n => n.enc ? decryptNoteFromStorage(n, dek) : n));
+      this.dom.vaultUnlockDialog.close();
+      this.syncE2EEUI();
+      this.renderAll();
+      this.showToast('Bóveda desbloqueada');
+    });
 
-      matched.forEach((note, idx) => {
-        const item = document.createElement('div');
-        item.className = `wiki-menu-item ${idx === this.wikiMenuSelectedIndex ? 'selected' : ''}`;
-        const objMeta = OBJECT_TYPES[note.type] || OBJECT_TYPES.idea;
-        item.innerHTML = `
-          <div class="wiki-menu-title">${note.title || 'Sin título'}</div>
-          <span class="wiki-menu-badge">${objMeta.label}</span>
-        `;
-        item.addEventListener('click', () => {
-          this.insertWikiLink(note.title);
-        });
-        list.appendChild(item);
-      });
+    this.dom.btnOpenSettings.addEventListener('click', () => { this.syncE2EEUI(); this.dom.settingsDialog.showModal(); });
+    this.dom.btnCloseSettings.addEventListener('click', () => this.dom.settingsDialog.close());
+    document.querySelectorAll('[data-theme].seg-btn').forEach(b => b.addEventListener('click', () => this.setTheme(b.getAttribute('data-theme'))));
+    document.querySelectorAll('[data-font].seg-btn').forEach(b => b.addEventListener('click', () => this.setFont(b.getAttribute('data-font'))));
+    document.querySelectorAll('[data-size].seg-btn').forEach(b => b.addEventListener('click', () => this.setSize(b.getAttribute('data-size'))));
+
+    const signIn = async () => {
+      try {
+        await firebaseSync.signInWithGoogle();
+        this.showToast('Sesión iniciada');
+      } catch (err) {
+        this.showToast(err.code === 'auth/popup-blocked' ? 'Ventana emergente bloqueada' : err.code === 'auth/popup-closed-by-user' ? 'Cancelado' : 'Error al iniciar sesión');
+      }
     };
+    const signOut = async () => {
+      this.setWorkspaceLoading(true);
+      await firebaseSync.signOutUser();
+      this.showToast('Sesión cerrada');
+    };
+    this.dom.btnGoogleSignIn.addEventListener('click', signIn);
+    this.dom.btnSettingsSignIn.addEventListener('click', signIn);
+    this.dom.btnSignOut.addEventListener('click', signOut);
+    this.dom.btnSettingsSignOut.addEventListener('click', signOut);
+    this.dom.btnForceSync.addEventListener('click', async () => {
+      if (!this.currentUser) return;
+      await firebaseSync.flushPendingSaves();
+      const res = await firebaseSync.uploadNotesBatch(this.notes, this.getWorkspaceId());
+      this.showToast(res?.success ? 'Sincronizado' : 'Sin conexión');
+    });
 
-    this.dom.editorBody.addEventListener('keyup', (e) => {
-      if (this.slashMenuOpen) return;
+    this.dom.btnOpenTrash.addEventListener('click', () => this.openTrash());
+    this.dom.btnCloseTrash.addEventListener('click', () => this.dom.trashDialog.close());
+    this.dom.btnEmptyTrash.addEventListener('click', () => this.emptyTrash());
 
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
-      const textNode = range.startContainer;
-      if (textNode && textNode.nodeType === Node.TEXT_NODE) {
-        const textBefore = textNode.textContent.slice(0, range.startOffset);
-        const bracketIdx = textBefore.lastIndexOf('[[');
+    this.dom.btnExitZen.addEventListener('click', () => {
+      this.isZenMode = false;
+      document.body.classList.remove('zen-mode');
+    });
 
-        if (bracketIdx !== -1 && !textBefore.slice(bracketIdx).includes(']]')) {
-          searchFilter = textBefore.slice(bracketIdx + 2);
-          this.openWikiMenu(range);
-          renderWikiList();
-          return;
-        }
-      }
-
-      if (this.wikiMenuOpen) {
-        this.closeWikiMenu();
+    document.getElementById('btnGraphZoomIn').addEventListener('click', () => this.graph?.zoomIn());
+    document.getElementById('btnGraphZoomOut').addEventListener('click', () => this.graph?.zoomOut());
+    document.getElementById('btnGraphReset').addEventListener('click', () => this.graph?.resetView());
+    document.getElementById('btnGraphExportPNG').addEventListener('click', () => {
+      if (this.graph) {
+        this.graph.exportPNG();
+        this.showToast('Imagen PNG exportada');
       }
     });
 
-    this.dom.editorBody.addEventListener('keydown', (e) => {
-      if (this.wikiMenuOpen) {
-        const availableNotes = this.notes.filter(n => n.id !== this.activeNoteId && (!searchFilter || (n.title || '').toLowerCase().includes(searchFilter.toLowerCase())));
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          this.wikiMenuSelectedIndex = (this.wikiMenuSelectedIndex + 1) % Math.max(1, availableNotes.length);
-          renderWikiList();
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          this.wikiMenuSelectedIndex = (this.wikiMenuSelectedIndex - 1 + Math.max(1, availableNotes.length)) % Math.max(1, availableNotes.length);
-          renderWikiList();
-          return;
-        }
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          if (availableNotes.length > 0) {
-            const selected = availableNotes[this.wikiMenuSelectedIndex] || availableNotes[0];
-            this.insertWikiLink(selected.title);
-          } else if (searchFilter.trim()) {
-            this.insertWikiLink(searchFilter.trim());
-          }
-          return;
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          this.closeWikiMenu();
-          return;
-        }
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.isZenMode) { this.isZenMode = false; document.body.classList.remove('zen-mode'); }
+        if (this.inspectorOpen && window.innerWidth <= 1080) { this.inspectorOpen = false; this.updateInspectorVisibility(); }
+        if (this.dom.sidebar.classList.contains('open')) this.closeMobileSidebar();
       }
     });
 
-    document.addEventListener('click', (e) => {
-      if (!menu.contains(e.target) && e.target !== this.dom.editorBody) {
-        this.closeWikiMenu();
+    let prevWide = window.innerWidth > 1080;
+    window.addEventListener('resize', () => {
+      const nowWide = window.innerWidth > 1080;
+      if (prevWide && !nowWide && this.inspectorOpen) {
+        this.inspectorOpen = false;
       }
+      prevWide = nowWide;
+      this.updateInspectorVisibility();
     });
-  }
 
-  openWikiMenu(range) {
-    const rect = range.getBoundingClientRect();
-    const menu = this.dom.wikiLinkMenu;
-    if (!menu) return;
-    this.wikiMenuOpen = true;
-    this.wikiMenuSelectedIndex = 0;
-    menu.classList.add('open');
-    const top = Math.min(window.innerHeight - 300, Math.max(10, rect.bottom + 6));
-    const left = Math.min(window.innerWidth - 310, Math.max(10, rect.left));
-    menu.style.top = `${top}px`;
-    menu.style.left = `${left}px`;
-  }
-
-  closeWikiMenu() {
-    this.wikiMenuOpen = false;
-    this.dom.wikiLinkMenu?.classList.remove('open');
-  }
-
-  insertWikiLink(title) {
-    haptics.playTap();
-    this.closeWikiMenu();
-
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    const node = range.startContainer;
-    if (node && node.nodeType === Node.TEXT_NODE) {
-      const pos = range.startOffset;
-      const text = node.textContent;
-      const bracketIdx = text.slice(0, pos).lastIndexOf('[[');
-      if (bracketIdx !== -1) {
-        const replacement = `[[${title}]] `;
-        node.textContent = text.slice(0, bracketIdx) + replacement + text.slice(pos);
-        const newPos = bracketIdx + replacement.length;
-        range.setStart(node, newPos);
-        range.setEnd(node, newPos);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    }
-    this.onNoteChanged();
-    this.updateTelemetry();
+    let resizing = false;
+    this.dom.sidebarResizer.addEventListener('mousedown', (e) => {
+      if (window.innerWidth <= 860) return;
+      e.preventDefault();
+      resizing = true;
+      this.dom.sidebarResizer.classList.add('dragging');
+      document.body.classList.add('resizing-sidebar');
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!resizing) return;
+      this.dom.sidebar.style.width = `${Math.max(210, Math.min(420, e.clientX))}px`;
+    });
+    window.addEventListener('mouseup', () => {
+      if (!resizing) return;
+      resizing = false;
+      this.dom.sidebarResizer.classList.remove('dragging');
+      document.body.classList.remove('resizing-sidebar');
+      localStorage.setItem(SIDEBAR_W_KEY, String(parseInt(this.dom.sidebar.style.width, 10)));
+    });
   }
 }
 
 window.addEventListener('DOMContentLoaded', () => {
   window.app = new MemoraApp();
+});
+
+window.addEventListener('error', () => {
+  if (window.app) window.app.showToast('Ocurrió un error inesperado');
+});
+
+window.addEventListener('unhandledrejection', () => {
+  if (window.app) window.app.showToast('Error de conexión o proceso');
 });

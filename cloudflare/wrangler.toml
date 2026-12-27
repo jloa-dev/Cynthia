@@ -1,0 +1,11 @@
+name = "cynthia-r2-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "cuentas-951a9"
+ALLOWED_ORIGINS = "https://memora-space.web.app,https://cynthia-space.web.app,http://127.0.0.1:8792"
+
+[[r2_buckets]]
+binding = "R2_BUCKET"
+bucket_name = "cynthia-attachments"

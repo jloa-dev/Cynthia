@@ -1,18 +1,28 @@
-/**
- * Memora - Service Worker PWA (Offline & Standalone Desktop/Mobile Support)
- */
-
-const CACHE_NAME = 'memora-cache-v3.1.0';
+const CACHE_NAME = 'cynthia-cache-v3.8.0';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/css/style.css',
-  '/js/app.js',
-  '/js/firebase.js',
-  '/js/commands.js',
-  '/js/graph.js',
-  '/js/audio.js',
+  '/share.html',
+  '/404.html',
+  '/privacidad.html',
+  '/terminos.html',
+  '/favicon.svg',
+  '/css/style.css?v=3.7.0',
+  '/js/app.js?v=3.8.0',
+  '/js/firebase.js?v=3.8.0',
+  '/js/graph.js?v=3.7.0',
+  '/js/core.js?v=3.7.0',
+  '/js/fase1.js?v=3.7.0',
+  '/js/fase2_logic.js?v=3.7.2',
+  '/js/fase2_views.js?v=3.7.2',
+  '/js/canvas.js?v=3.7.2',
+  '/js/attachments.js?v=3.7.2',
+  '/js/e2ee.js?v=3.8.0',
+  '/js/collab.js?v=3.8.0',
+  '/js/share_page.js?v=3.8.0',
   '/manifest.json',
+  '/assets/logo.svg',
+  '/assets/og-cover.png',
   '/assets/icon-192.png',
   '/assets/icon-512.png'
 ];
@@ -20,9 +30,7 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn('Pre-cache partial failure:', err);
-      });
+      return cache.addAll(STATIC_ASSETS).catch(() => {});
     }).then(() => self.skipWaiting())
   );
 });
@@ -45,11 +53,10 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // No interceptar peticiones a Supabase PostgreSQL, Firebase Auth ni Google APIs
   if (
-    url.hostname.includes('supabase.co') ||
     url.hostname.includes('firestore.googleapis.com') ||
     url.hostname.includes('identitytoolkit.googleapis.com') ||
+    url.hostname.includes('securetoken.googleapis.com') ||
     url.hostname.includes('accounts.google.com') ||
     url.hostname.includes('apis.google.com') ||
     req.method !== 'GET'
@@ -57,7 +64,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Estrategia Network-First con fallback a Caché para shell y assets estáticos
   event.respondWith(
     fetch(req)
       .then((networkRes) => {
