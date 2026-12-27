@@ -1,11 +1,73 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Regla de seguridad:
-    // 1. Cada usuario autenticado con Google es dueño exclusivo de /users/{uid}/notes
-    // 2. El espacio general /users/default_workspace/notes permite persistencia en la nube cuando no se ha iniciado sesión
-    match /users/{userId}/{document=**} {
-      allow read, write: if (request.auth != null && request.auth.uid == userId) || userId == 'default_workspace';
+    match /users/{userId}/notes/{noteId} {
+      allow read, delete: if request.auth != null
+        && request.auth.uid == userId
+        && noteId.size() > 0
+        && noteId.size() <= 128;
+
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && noteId.size() > 0
+        && noteId.size() <= 128
+        && request.resource.data.keys().hasOnly([
+          'id', 'title', 'titleColor', 'content', 'tags', 'type',
+          'color', 'cover', 'isPinned', 'isArchived', 'isDeleted',
+          'deletedAt', 'updatedAt', 'status', 'priority', 'dueDate', 'isTemplate',
+          'enc', 'iv', 'ciphertext', 'v'
+        ])
+        && request.resource.data.id is string
+        && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 200))
+        && (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 850000))
+        && (!('tags' in request.resource.data) || (request.resource.data.tags is list && request.resource.data.tags.size() <= 20))
+        && (!('enc' in request.resource.data) || request.resource.data.enc is bool)
+        && (!('ciphertext' in request.resource.data) || (request.resource.data.ciphertext is string && request.resource.data.ciphertext.size() <= 900000))
+        && (!('iv' in request.resource.data) || (request.resource.data.iv is string && request.resource.data.iv.size() <= 64))
+        && (!('v' in request.resource.data) || request.resource.data.v is number)
+        && request.resource.data.type in ['idea', 'project', 'research', 'meeting', 'journal']
+        && request.resource.data.color in ['graphite', 'slate', 'forest', 'burgundy', 'ochre', 'plum']
+        && request.resource.data.isPinned is bool
+        && request.resource.data.isArchived is bool
+        && request.resource.data.isDeleted is bool
+        && (!('status' in request.resource.data) || request.resource.data.status in ['todo', 'in_progress', 'done'])
+        && (!('priority' in request.resource.data) || request.resource.data.priority in ['low', 'medium', 'high'])
+        && (!('dueDate' in request.resource.data) || request.resource.data.dueDate == null || (request.resource.data.dueDate is string && request.resource.data.dueDate.size() == 10))
+        && (!('isTemplate' in request.resource.data) || request.resource.data.isTemplate is bool)
+        && request.resource.data.updatedAt is string;
+    }
+
+    match /users/{userId}/vault/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId && docId == 'meta';
+    }
+
+    match /shares/{shareId} {
+      allow get: if shareId.size() > 0 && shareId.size() <= 64
+        && resource.data.revoked == false
+        && (resource.data.expiresAt == null || resource.data.expiresAt > request.time.toMillis());
+
+      allow list: if request.auth != null && resource.data.ownerId == request.auth.uid;
+
+      allow create: if request.auth != null
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.role in ['viewer', 'editor']
+        && request.resource.data.revoked == false
+        && request.resource.data.ciphertext is string
+        && request.resource.data.ciphertext.size() <= 900000
+        && request.resource.data.iv is string;
+
+      allow update: if (
+        request.auth != null && resource.data.ownerId == request.auth.uid
+      ) || (
+        resource.data.role == 'editor'
+        && resource.data.revoked == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ciphertext', 'iv', 'revision', 'updatedAt'])
+        && request.resource.data.ciphertext is string
+        && request.resource.data.ciphertext.size() <= 900000
+        && request.resource.data.iv is string
+      );
+
+      allow delete: if request.auth != null && resource.data.ownerId == request.auth.uid;
     }
   }
 }
